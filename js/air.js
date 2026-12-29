@@ -3,9 +3,9 @@
 // 操控时第三人称追尾视角驾驶（W/S 油门：按住 W 加速起飞，松开滑停，无需额外按键），
 // 支持自动任务（投弹 / 机枪扫射）、返航着舰（阻拦索钩停后回收为储备）、被击落后补充倒计时。
 import * as THREE from '../lib/three.module.js';
-import { buildPlaneMesh } from './models.js?v=0.1.0';
-import { defaultParams, defaultAmmo } from './data.js?v=0.1.0';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.0';
+import { buildPlaneMesh } from './models.js?v=0.1.1';
+import { defaultParams, defaultAmmo } from './data.js?v=0.1.1';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const TAKEOFF_SPEED = 18;         // 离地速度 m/s（满油门约 17m 滑跑）
@@ -110,6 +110,19 @@ export class AirSystem {
     return best;
   }
 
+  // 甲板平面位姿：舰载机在甲板上滑跑/停驻时严格贴合甲板平面（跟随甲板纵倾/横倾），
+  // 机头沿甲板纵轴、机腹沿甲板法线；世界位置由船体矩阵变换得到，甲板倾斜时不再水平悬浮/水平运动。
+  _deckPose(ship, gx, gz, gridY) {
+    const M = ship.body.matrixWorld;
+    const lp = V3(gx - ship.origin.x, gridY - ship.origin.y, gz - ship.origin.z).applyMatrix4(M);
+    const fwd = V3(1, 0, 0).transformDirection(M);
+    const up = V3(0, 1, 0).transformDirection(M);
+    const right = V3(0, 0, 1).transformDirection(M);
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(fwd, up, right));
+    const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+    return { pos: lp, heading: e.y, pitch: e.z, roll: -e.x, fwd, up };
+  }
+
   // 使用时在升降平台上生成一架虚拟舰载机（重置位置/姿态/挂弹），返回是否成功
   _spawnOnPlatform(f, reset, throttle = 0.7) {
     const ship = f.ship;
@@ -119,16 +132,18 @@ export class AirSystem {
     if (!el || !el.alive) return false;
     if (this._platformBusy(ship, f)) return false;
     const cx = el.x + el.size[0] * 0.5, cz = el.z + el.size[2] * 0.5;
-    f.pos.copy(f.deckWorld(ship, cx, el.y + 1 + 0.62, cz));
-    f.heading = ship.heading; f.pitch = 0; f.roll = 0; f.speed = 0; f.vel.set(0, 0, 0);
+    f.deckGX = cx; f.deckGZ = cz;
+    // 先复位挂弹/血量/姿态（rearm 会把 roll 清零），再套用甲板贴合姿态，顺序不能反
+    if (reset) { f.rearm(); f.target = null; }
+    const pose = this._deckPose(ship, cx, cz, el.y + 1 + 0.62);
+    f.pos.copy(pose.pos);
+    f.heading = pose.heading; f.pitch = pose.pitch; f.roll = pose.roll; f.speed = 0; f.vel.set(0, 0, 0);
     f.rollDist = 0; f.rollX = 0; f.firingMG = false;
     f.phase = 'approach'; f.runT = 0; f.strafeRuns = 0; f.sub = 'toBase';
-    if (reset) { f.rearm(); f.target = null; }
     f.state = 'takeoff';
     f.cmd.yaw = 0; f.cmd.pitch = 0; f.cmd.thr = throttle; f.cmd.mg = false;
     f.mesh.visible = true;
     f.mesh.position.copy(f.pos);
-    f.mesh.rotation.set(0, ship.heading, 0, 'YXZ');
     this._syncMesh(f, 0);
     return true;
   }
@@ -284,20 +299,18 @@ export class AirSystem {
     }
   }
 
-  // 甲板上某个世界坐标 (wx,wz) 处、指定方块层 layer 上的存活方块（用于真实判断甲板支撑/障碍，不预先算净空）
-  _deckCellAt(f, wx, wz, layer) {
-    const ship = f.ship;
-    if (!ship.cellMap) return null;
-    ship.body.updateMatrixWorld();
-    const lp = ship.body.worldToLocal(V3(wx, f.pos.y, wz));
-    const cx = Math.floor(lp.x + ship.origin.x), cz = Math.floor(lp.z + ship.origin.z);
-    const wb = ship.cellMap.get(cx + ',' + layer + ',' + cz);
-    return wb && wb.alive ? wb : null;
-  }
-  // 滑跑/着舰滑行时的真实甲板判定：脚下没有同层甲板 → 冲出甲板坠海；机头前方有高方块 → 撞上障碍
-  _deckRollCheck(f, el, wx, wz, checkNose) {
+  // 滑跑/着舰滑行时的真实甲板判定（在船体甲板局部格坐标中判定，甲板倾斜时仍正确）：
+  // 脚下没有同层甲板 → 冲出甲板坠海；机头前方有高方块 → 撞上障碍
+  _deckRollCheck(f, el, checkNose) {
     const game = this.game, ship = f.ship;
-    if (!this._deckCellAt(f, wx, wz, el.y)) {
+    const gx = Math.floor(f.deckGX ?? (f.pos.x + ship.origin.x));
+    const gz = Math.floor(f.deckGZ ?? (f.pos.z + ship.origin.z));
+    const cell = (x, z, layer) => {
+      if (!ship.cellMap) return null;
+      const b = ship.cellMap.get(x + ',' + layer + ',' + z);
+      return b && b.alive ? b : null;
+    };
+    if (!cell(gx, gz, el.y)) {
       const wh = waveHeight(f.pos.x, f.pos.z, game.time);
       f.pos.y = wh + 0.2;
       game.effects.waterBoom(V3(f.pos.x, wh + 0.1, f.pos.z), 2.2);
@@ -306,9 +319,8 @@ export class AirSystem {
       return false;
     }
     if (checkNose) {
-      const h = ship.heading, fx = Math.cos(h), fz = -Math.sin(h);
-      const nx = wx + fx * 1.6, nz = wz + fz * 1.6;
-      if (this._deckCellAt(f, nx, nz, el.y + 1) || this._deckCellAt(f, nx, nz, el.y + 2) || this._deckCellAt(f, wx, wz, el.y + 1)) {
+      const nx = Math.floor((f.deckGX ?? 0) + 1.6);
+      if (cell(nx, gz, el.y + 1) || cell(nx, gz, el.y + 2) || cell(gx, gz, el.y + 1)) {
         this.crash(f, 'deck');
         return false;
       }
@@ -324,27 +336,26 @@ export class AirSystem {
     // 有油门才加速；松油门则在甲板上减速滑停（不会自己起飞）
     if (thr > 0.04) f.speed = Math.min(MAX_SPEED, f.speed + TAKEOFF_ACCEL * thr * dt);
     else f.speed = Math.max(0, f.speed - 9 * dt);
-    const fwdx = Math.cos(ship.heading), fwdz = -Math.sin(ship.heading);
-    const sx = (ship.velSX || 0), sz = (ship.velSZ || 0);
-    f.pos.x += (fwdx * f.speed + sx) * dt;
-    f.pos.z += (fwdz * f.speed + sz) * dt;
-    f.rollDist += f.speed * dt;
-    // 贴着平台/甲板面滑跑
     const el = deck.elevator;
-    const lw = f.deckWorld(ship, el.x + el.size[0] * 0.5, el.y + 1 + 0.62, el.z + el.size[2] * 0.5);
-    f.pos.y = lw.y;
-    f.heading = ship.heading; f.pitch = 0; f.roll = 0;
-    f.vel.set(fwdx * f.speed + sx, 0, fwdz * f.speed + sz);
+    // 在船体甲板局部坐标中沿甲板纵轴滑跑：甲板倾斜时沿斜面运动并贴合甲板姿态
+    f.deckGZ = f.deckGZ ?? (el.z + el.size[2] * 0.5);
+    f.deckGX = (f.deckGX ?? (el.x + el.size[0] * 0.5)) + f.speed * dt;
+    f.rollDist += f.speed * dt;
+    const pose = this._deckPose(ship, f.deckGX, f.deckGZ, el.y + 1 + 0.62);
+    f.pos.copy(pose.pos);
+    f.heading = pose.heading; f.pitch = pose.pitch; f.roll = pose.roll;
+    f.vel.copy(pose.fwd).multiplyScalar(f.speed);
+    f.vel.x += (ship.velSX || 0); f.vel.z += (ship.velSZ || 0);
     f.firingMG = false; f.mgCd = Math.max(0, f.mgCd - dt); f.bombCd = Math.max(0, f.bombCd - dt);
+    // 尚未离地：逐帧检查脚下是否还有齐平甲板 / 前方是否撞上障碍物（速度很低时停在原地不算坠机）
+    if (f.speed > 0.5 && !this._deckRollCheck(f, el, true)) return;
     if (f.speed >= TAKEOFF_SPEED) {
-      f.state = 'fly'; f.pitch = 0.14; f.phase = 'approach'; f.runT = 0;
+      f.state = 'fly'; f.pitch = clamp(f.pitch + 0.12, 0.08, 0.42); f.roll *= 0.5; f.phase = 'approach'; f.runT = 0;
       if (f.auto) f.auto = (f.b.autoOn !== false) || !!(this.game && this.game.netMode);
       if (ship.isPlayer) game.toast('起飞成功！', 'good', 1400);
       this._syncMesh(f, dt);
       return;
     }
-    // 尚未离地：逐帧检查脚下是否还有齐平甲板 / 前方是否撞上障碍物（速度很低时停在原地不算坠机）
-    if (f.speed > 0.5 && !this._deckRollCheck(f, el, f.pos.x, f.pos.z, true)) return;
     f.mesh.visible = true; this._syncMesh(f, dt);
   }
 
@@ -372,7 +383,7 @@ export class AirSystem {
     const dx = f.pos.x - ship.x, dz = f.pos.z - ship.z;
     const lx = dx * Math.cos(h) - dz * Math.sin(h), lz = dx * Math.sin(h) + dz * Math.cos(h);
     const el = deck.elevator, zc = el.z + el.size[2] * 0.5 - ship.origin.z;
-    const deckTop = ship.pos.y + (el.y + 1 - ship.origin.y);
+    const deckTop = V3(el.x + el.size[0] * 0.5 - ship.origin.x, el.y + 1 - ship.origin.y, zc).applyMatrix4(ship.body.matrixWorld).y;
     const behind = lx > -(ship.L * 0.5 + 160) && lx < -(ship.L * 0.5 - 4);
     if (!behind) return false;
     if (Math.abs(lz - zc) > 16) return false;
@@ -499,11 +510,11 @@ export class AirSystem {
     }
     const h = ship.heading, fwdx = Math.cos(h), fwdz = -Math.sin(h);
     const el = deck.elevator, ar = deck.arrestor;
-    const deckTop = ship.pos.y + (el.y + 1 - ship.origin.y);
     const dx = f.pos.x - ship.x, dz = f.pos.z - ship.z;
     const lx = dx * Math.cos(h) - dz * Math.sin(h), lz = dx * Math.sin(h) + dz * Math.cos(h);
     const zc = el.z + el.size[2] * 0.5 - ship.origin.z;
     const hookX = ar.x + 0.5 - ship.origin.x;
+    const deckTop = V3(hookX, el.y + 1 - ship.origin.y, zc).applyMatrix4(ship.body.matrixWorld).y;
     if (f.sub !== 'approach') {
       // 切入下滑道：飞机在舰尾后方 120m 之外且大致朝船首方向飞行时，直接开始进近
       const inbound = Math.cos(angDiff(f.heading, h)) > 0.2;
@@ -529,10 +540,15 @@ export class AirSystem {
     const lateral = Math.abs(lz - zc), maxLat = el.size[2] * 0.5 + 1.6;
     if (lx >= hookX - 1.0) {
       if (lx <= hookX + 16 && lateral <= maxLat && f.pos.y <= deckTop + 2.0) {
-        // 钩住阻拦索：进入滑跑减速（rollX 使用方块坐标 = 船体中心相对 + origin.x）
-        f.state = 'rollout'; f.rollX = lx + ship.origin.x; f.speed = Math.max(24, Math.min(f.speed, 30));
-        f.pos.copy(f.deckWorld(ship, lx, el.y + 1 + 0.62, zc));
-        f.pitch = 0; f.roll = 0; f.heading = h;
+        // 钩住阻拦索：进入滑跑减速（rollX 使用甲板局部格坐标；贴合甲板倾斜姿态）
+        f.state = 'rollout'; f.speed = Math.max(24, Math.min(f.speed, 30));
+        const lp = ship.body.worldToLocal(f.pos.clone());
+        f.rollX = lp.x + ship.origin.x;
+        f.rollGZ = el.z + el.size[2] * 0.5;
+        f.deckGX = f.rollX; f.deckGZ = f.rollGZ;
+        const pose = this._deckPose(ship, f.rollX, f.rollGZ, el.y + 1 + 0.62);
+        f.pos.copy(pose.pos);
+        f.pitch = pose.pitch; f.roll = pose.roll; f.heading = pose.heading;
         game.effects.muzzle(f.pos.clone(), 0.8, 0xffe08a);
         game.effects.smoke(f.pos.clone(), 1.2, 0xdddddd, 0.7);
         if (ship.isPlayer) game.toast('着舰成功！阻拦索已钩住战机，正在减速停稳', 'good', 1600);
@@ -567,12 +583,14 @@ export class AirSystem {
     const el = deck.elevator;
     f.speed = Math.max(0, f.speed - 38 * dt);
     f.rollX += f.speed * dt;
-    const zb = el.z + el.size[2] * 0.5; // deckWorld 需要方块坐标（z 直接用甲板中线格坐标）
-    f.pos.copy(f.deckWorld(ship, f.rollX, el.y + 1 + 0.62, zb));
-    f.heading = ship.heading; f.pitch = 0; f.roll *= Math.max(0, 1 - dt * 5);
+    const gz = f.rollGZ ?? (el.z + el.size[2] * 0.5); // 甲板中线格坐标
+    f.deckGX = f.rollX; f.deckGZ = gz;
+    const pose = this._deckPose(ship, f.rollX, gz, el.y + 1 + 0.62);
+    f.pos.copy(pose.pos);
+    f.heading = pose.heading; f.pitch = pose.pitch; f.roll = pose.roll;
     f.vel.set(ship.velSX || 0, 0, ship.velSZ || 0);
     // 着舰滑行：刹车停下前冲出甲板（脚下没有同层甲板）→ 自然坠海
-    if (f.speed > 2.2 && !this._deckRollCheck(f, el, f.pos.x, f.pos.z, false)) return;
+    if (f.speed > 2.2 && !this._deckRollCheck(f, el, false)) return;
     this._syncMesh(f, dt);
     if (f.speed < 2.2) {
       // 停稳：回收战机并在升降平台重新刷新一架（重新挂弹）

@@ -1,15 +1,24 @@
-// 局域网联机（WebRTC 数据通道，星型拓扑：房主权威模拟 + 多客机直连房主）
-// 信令由 server.py 的房间接口自动完成（房间码/房间列表），对局数据走 WebRTC 数据通道。
+// 联机数据通道（WebRTC 点对点直连优先，公网严格 NAT / 防火墙下自动回退 server.py 的 WebSocket 中继）
+// 星型拓扑：房主权威模拟 + 多客机；信令由 server.py 的房间接口完成（房间码/房间列表）。
 // 主机跑完整物理/武器/毁伤/舰载机模拟（其余玩家的战舰由主机按各自客机发来的输入驱动），
 // 客机不发物理，只发输入/指令 + 接收快照并做关键帧插值渲染，保证本端动画流畅。
 import * as THREE from '../lib/three.module.js';
-import { clamp, angDiff } from './naval.js?v=0.1.0';
-import { launchMissile } from './weaponsys.js?v=0.1.0';
-import { updateAutoFire } from './autofire.js?v=0.1.0';
-import { Fighter } from './air.js?v=0.1.0';
-import { teamName } from './teams.js?v=0.1.0';
+import { clamp, angDiff } from './naval.js?v=0.1.1';
+import { launchMissile } from './weaponsys.js?v=0.1.1';
+import { updateAutoFire } from './autofire.js?v=0.1.1';
+import { Fighter } from './air.js?v=0.1.1';
+import { teamName } from './teams.js?v=0.1.1';
 
-// 等待 ICE 候选收集完成（纯主机候选，通常几百毫秒内结束）
+// 公共 STUN 兜底列表（正常应从服务器 /api/ice 获取，含 --turn 额外下发的 TURN）
+export const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'stun:stun.chat.bilibili.com:3478' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.nextcloud.com:443' },
+  { urls: 'stun:global.stun.twilio.com:3478' },
+];
+
+// 等待 ICE 候选收集完成（非 trickle 模式使用）
 function waitIce(pc, ms = 2400) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
@@ -21,20 +30,102 @@ function waitIce(pc, ms = 2400) {
   });
 }
 
-// 单条消息超过 CHUNK_BYTES 时自动分片（WebRTC 数据通道单条消息上限约 256KB；取 12KB 兼容各浏览器）
+// 单条消息超过 CHUNK_BYTES 时自动分片（WebRTC 数据通道单条消息上限约 256KB；取 12KB 兼容各浏览器与中继）
 const CHUNK_BYTES = 12000;
 const SMALL_CHARS = 4000; // 任何字符最多 3~4 字节 UTF-8，4000 字符以内一定远小于单条上限
 const ENC = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 const DEC = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
 
-// ================= 数据通道封装 =================
-export class NetChannel {
-  constructor(pc, dc) {
-    this.pc = pc; this.dc = null;
+// 客机插值缓冲目标延迟：网络抖动越大缓冲越深（公网抖动大时避免追帧抖动/卡顿）
+export function interpTargetDelay(jitter) {
+  const j = Math.max(0, Math.min(0.18, jitter || 0));
+  return clamp(0.06 + j * 1.9, 0.08, 0.25);
+}
+
+// ================= 消息通道基类：分片/重组 + 队列派发 =================
+class MessageChannel {
+  constructor() {
     this.open = false; this.closed = false;
     this.queued = [];
     this._onmessage = null;
-    this._localClose = false;
+    this._rx = null;
+    this._txId = 0;
+    this.kind = 'p2p';
+  }
+  set onmessage(fn) {
+    this._onmessage = fn;
+    if (fn && this.queued.length) {
+      const q = this.queued; this.queued = [];
+      for (const m of q) { try { fn(m); } catch (e) { console.error('[net]', e); } }
+    }
+  }
+  get onmessage() { return this._onmessage; }
+  _dispatch(msg) {
+    if (this._onmessage) { try { this._onmessage(msg); } catch (err) { console.error('[net]', err); } }
+    else if (this.queued.length < 3000) this.queued.push(msg);
+  }
+  _onText(text) {
+    if (typeof text !== 'string' || !text) return;
+    let msg; try { msg = JSON.parse(text); } catch (err) { return; }
+    if (msg && msg.t === '_p') { this._rx = { id: msg.id, n: msg.n | 0, parts: [], got: 0, size: 0 }; return; }
+    this._dispatch(msg);
+  }
+  _onBinary(u8) {
+    if (!u8 || !DEC) return;
+    const rx = this._rx;
+    if (!rx) return;
+    rx.parts.push(u8); rx.got++; rx.size += u8.length;
+    if (rx.got < rx.n) return;
+    this._rx = null;
+    const all = new Uint8Array(rx.size);
+    let off = 0;
+    for (const p of rx.parts) { all.set(p, off); off += p.length; }
+    let msg; try { msg = JSON.parse(DEC.decode(all)); } catch (err) { return; }
+    this._dispatch(msg);
+  }
+  _onData(data) {
+    if (typeof data === 'string') { this._onText(data); return; }
+    let u8 = null;
+    if (data instanceof ArrayBuffer) u8 = new Uint8Array(data);
+    else if (ArrayBuffer.isView(data)) u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (u8) this._onBinary(u8);
+  }
+  send(obj) {
+    let text; try { text = JSON.stringify(obj); } catch (e) { return false; }
+    return this._sendText(text, null);
+  }
+  // 发送已序列化好的 JSON 文本（同一份快照发给多个客机时只 stringify/encode 一次）
+  // bytes 可选：调用方预先编码好的 UTF-8 字节（多个客机共用同一份）
+  sendText(text, bytes) { return this._sendText(text, bytes || null); }
+  _sendText(text, bytes) {
+    if (!this.open) return false;
+    // 小消息直接发字符串（最省开销）
+    if (text.length <= SMALL_CHARS) return this._sendRawText(text);
+    let u8 = bytes;
+    if (!u8) {
+      if (!ENC) return this._sendRawText(text);
+      u8 = ENC.encode(text);
+    }
+    if (u8.length <= CHUNK_BYTES) return this._sendRawText(text);
+    const id = this._txId = (this._txId || 0) + 1;
+    const n = Math.ceil(u8.length / CHUNK_BYTES);
+    if (!this._sendRawText(JSON.stringify({ t: '_p', id, n }))) return false;
+    for (let i = 0; i < n; i++) {
+      const part = u8.slice(i * CHUNK_BYTES, Math.min(u8.length, (i + 1) * CHUNK_BYTES));
+      if (!this._sendRawBinary(part)) return false;
+    }
+    return true;
+  }
+  get bufferedAmount() { return 0; }
+}
+
+// ================= WebRTC 数据通道 =================
+export class NetChannel extends MessageChannel {
+  constructor(pc, dc) {
+    super();
+    this.pc = pc; this.dc = null;
+    this._localClose = false; this._notified = false;
+    this.kind = 'p2p';
     if (pc) {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this._remoteGone();
@@ -51,81 +142,22 @@ export class NetChannel {
     dc.onerror = () => { };
     if (dc.readyState === 'open') this.open = true;
   }
-  // 分片重组：单条 WebRTC 数据通道消息有大小上限（Chrome 为 262144 字节，超限时不会同步抛错，
-  // 而是直接关闭数据通道），大船（>5000 方块）的 hello / sd / 快照都会超过该上限，
-  // 所以超过 CHUNK_BYTES 的消息统一拆成「_p 头 + 若干二进制分片」发送，接收端按序拼回后 JSON.parse。
-  _onData(data) {
-    if (typeof data === 'string') {
-      let msg; try { msg = JSON.parse(data); } catch (err) { return; }
-      if (msg && msg.t === '_p') { this._rx = { id: msg.id, n: msg.n | 0, parts: [], got: 0, size: 0 }; return; }
-      this._dispatch(msg);
-      return;
-    }
-    let u8 = null;
-    if (data instanceof ArrayBuffer) u8 = new Uint8Array(data);
-    else if (ArrayBuffer.isView(data)) u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    if (!u8 || !DEC) return;
-    const rx = this._rx;
-    if (!rx) return;
-    rx.parts.push(u8); rx.got++; rx.size += u8.length;
-    if (rx.got < rx.n) return;
-    this._rx = null;
-    const all = new Uint8Array(rx.size);
-    let off = 0;
-    for (const p of rx.parts) { all.set(p, off); off += p.length; }
-    let msg; try { msg = JSON.parse(DEC.decode(all)); } catch (err) { return; }
-    this._dispatch(msg);
-  }
-  _dispatch(msg) {
-    if (this._onmessage) { try { this._onmessage(msg); } catch (err) { console.error('[net]', err); } }
-    else if (this.queued.length < 3000) this.queued.push(msg);
-  }
-  set onmessage(fn) {
-    this._onmessage = fn;
-    if (fn && this.queued.length) {
-      const q = this.queued; this.queued = [];
-      for (const m of q) { try { fn(m); } catch (e) { console.error('[net]', e); } }
-    }
-  }
-  get onmessage() { return this._onmessage; }
+  get bufferedAmount() { try { return (this.dc && this.dc.bufferedAmount) || 0; } catch (e) { return 0; } }
   _remoteGone() {
     if (this._notified) return;
     this._notified = true;
     this.open = false; this.closed = true;
     if (this.onclose) this.onclose();
   }
-  send(obj) {
-    let text; try { text = JSON.stringify(obj); } catch (e) { return false; }
-    return this._sendText(text, null);
-  }
-  // 发送已序列化好的 JSON 文本（同一份快照发给多个客机时只 stringify 一次）
-  // bytes 可选：调用方预先编码好的 UTF-8 字节（多个客机共用同一份）
-  sendText(text, bytes) { return this._sendText(text, bytes || null); }
-  _sendText(text, bytes) {
-    if (!this.open || !this.dc || this.dc.readyState !== 'open') return false;
+  _sendRawText(text) {
     const dc = this.dc;
-    // 小消息直接发字符串（最省开销）
-    if (text.length <= SMALL_CHARS) {
-      try { dc.send(text); return true; } catch (e) { return false; }
-    }
-    let u8 = bytes;
-    if (!u8) {
-      if (!ENC) { try { dc.send(text); return true; } catch (e) { return false; } }
-      u8 = ENC.encode(text);
-    }
-    if (u8.length <= CHUNK_BYTES) {
-      try { dc.send(text); return true; } catch (e) { return false; }
-    }
-    const id = this._txId = (this._txId || 0) + 1;
-    const n = Math.ceil(u8.length / CHUNK_BYTES);
-    try {
-      dc.send(JSON.stringify({ t: '_p', id, n }));
-      for (let i = 0; i < n; i++) {
-        const part = u8.slice(i * CHUNK_BYTES, Math.min(u8.length, (i + 1) * CHUNK_BYTES));
-        dc.send(part.buffer);
-      }
-      return true;
-    } catch (e) { return false; }
+    if (!dc || dc.readyState !== 'open') return false;
+    try { dc.send(text); return true; } catch (e) { return false; }
+  }
+  _sendRawBinary(u8) {
+    const dc = this.dc;
+    if (!dc || dc.readyState !== 'open') return false;
+    try { dc.send(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)); return true; } catch (e) { return false; }
   }
   close(delay = 0) {
     if (this.closed) return;
@@ -136,14 +168,79 @@ export class NetChannel {
   }
 }
 
+// ================= 服务器 WebSocket 中继通道 =================
+// 帧格式：[type:1 字节 (0=JSON 文本, 1=分片二进制)][payload]；服务端按房间/客机把帧原样转发给对端。
+// 与 NetChannel 接口一致（open/onopen/onmessage/onclose/send/sendText/bufferedAmount/close），可直接替换使用。
+export class RelayChannel extends MessageChannel {
+  constructor(url, opts = {}) {
+    super();
+    this.kind = 'relay';
+    this.isHost = !!opts.isHost;
+    this.ws = null;
+    this._notified = false;
+    this._localClose = false;
+    if (!url || typeof WebSocket === 'undefined') { this.closed = true; return; }
+    let ws;
+    try { ws = new WebSocket(url); } catch (e) { this.closed = true; return; }
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    ws.onopen = () => {
+      if (this.closed) return;
+      this.open = true;
+      if (this.onopen) { try { this.onopen(); } catch (e) { console.error('[net]', e); } }
+    };
+    ws.onmessage = (e) => {
+      if (this.closed) return;
+      if (typeof e.data === 'string') { this._onText(e.data); return; }
+      let u8;
+      try { u8 = new Uint8Array(e.data); } catch (err) { return; }
+      if (u8.length < 1) return;
+      const type = u8[0];
+      const body = u8.length > 1 ? u8.subarray(1) : null;
+      if (type === 0) { if (body && DEC) this._onText(DEC.decode(body)); }
+      else if (body) this._onBinary(body);
+    };
+    ws.onclose = () => {
+      this.open = false;
+      if (this._notified) return;
+      this._notified = true;
+      this.closed = true;
+      if (!this._localClose && this.onclose) { try { this.onclose(); } catch (e) { } }
+    };
+    ws.onerror = () => { };
+  }
+  get bufferedAmount() { try { return (this.ws && this.ws.bufferedAmount) || 0; } catch (e) { return 0; } }
+  _rawFrame(type, u8) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return false;
+    const frame = new Uint8Array(1 + u8.length);
+    frame[0] = type;
+    frame.set(u8, 1);
+    try { ws.send(frame.buffer); return true; } catch (e) { return false; }
+  }
+  _sendRawText(text) {
+    if (!ENC) return false;
+    return this._rawFrame(0, ENC.encode(text));
+  }
+  _sendRawBinary(u8) { return this._rawFrame(1, u8); }
+  close(delay = 0) {
+    if (this.closed) return;
+    this._localClose = true; this._notified = true;
+    this.open = false; this.closed = true;
+    const fin = () => { try { this.ws && this.ws.close(); } catch (e) { } };
+    if (delay > 0) setTimeout(fin, delay); else fin();
+  }
+}
+
 // ================= 服务器权威模式：浏览器 ↔ 权威网关（WebSocket） =================
-// 与 NetChannel 暴露同样的 send / onmessage / onclose 接口，NetGuest 可以原样复用。
+// 与 NetChannel / RelayChannel 暴露同样的 send / onmessage / onclose 接口，NetGuest 可以原样复用。
 // 权威模拟运行在部署 server.py 的机器上（authority.mjs），普通玩家（包括房主）都通过它收发快照。
 export class WsSession {
   constructor(url) {
     this.url = url;
     this.open = false; this.closed = false;
     this.onmessage = null; this.onclose = null;
+    this.bufferedAmount = 0;
     this.ws = null; this._queue = []; this._notified = false; this._localClose = false;
     try { this.ws = new WebSocket(url); }
     catch (e) { queueMicrotask(() => this._remoteGone()); return; }
@@ -164,15 +261,13 @@ export class WsSession {
   send(obj) {
     if (this.closed) return false;
     let text; try { text = JSON.stringify(obj); } catch (e) { return false; }
-    if (this.open && this.ws && this.ws.readyState === 1) {
-      try { this.ws.send(text); return true; } catch (e) { return false; }
-    }
-    if (this._queue.length < 500) this._queue.push(text);
-    return true;
+    return this.sendText(text);
   }
   sendText(text) {
     if (this.closed) return false;
-    if (this.open && this.ws && this.ws.readyState === 1) { try { this.ws.send(text); return true; } catch (e) { return false; } }
+    if (this.open && this.ws && this.ws.readyState === 1) {
+      try { this.ws.send(text); return true; } catch (e) { return false; }
+    }
     if (this._queue.length < 500) this._queue.push(text);
     return true;
   }
@@ -190,26 +285,37 @@ export class WsSession {
 }
 
 // ================= 信令：房主为每位客机生成 Offer / 客机应答 =================
-export async function createOfferPeer() {
+// opts: { iceServers: RTCIceServer[], onCand: (RTCIceCandidate) => void }
+//   传入 onCand 时启用 trickle ICE（候选边收集边发送，LAN/公网都能更快连上，STUN 超时不阻塞建连）；
+//   不传则保留旧的等待收集完成后一次性写入 SDP 的行为。
+export async function createOfferPeer(opts = {}) {
   if (typeof RTCPeerConnection === 'undefined') throw new Error('当前浏览器不支持 WebRTC，无法联机');
-  const pc = new RTCPeerConnection({ iceServers: [] });
+  const pc = new RTCPeerConnection({ iceServers: opts.iceServers || [] });
+  const trickle = typeof opts.onCand === 'function';
+  if (trickle) {
+    pc.onicecandidate = (e) => { if (e.candidate) { try { opts.onCand(e.candidate); } catch (err) { } } };
+  }
   const dc = pc.createDataChannel('naval', { ordered: true });
   const session = new NetChannel(pc, dc);
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
-  await waitIce(pc);
+  if (!trickle) await waitIce(pc);
   return { pc, session, offerSdp: pc.localDescription.sdp };
 }
 
-export async function acceptOfferPeer(offerSdp) {
+export async function acceptOfferPeer(offerSdp, opts = {}) {
   if (typeof RTCPeerConnection === 'undefined') throw new Error('当前浏览器不支持 WebRTC，无法联机');
-  const pc = new RTCPeerConnection({ iceServers: [] });
+  const pc = new RTCPeerConnection({ iceServers: opts.iceServers || [] });
+  const trickle = typeof opts.onCand === 'function';
+  if (trickle) {
+    pc.onicecandidate = (e) => { if (e.candidate) { try { opts.onCand(e.candidate); } catch (err) { } } };
+  }
   const session = new NetChannel(pc, null);
   pc.ondatachannel = (e) => session.attach(e.channel);
   await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
-  await waitIce(pc);
+  if (!trickle) await waitIce(pc);
   return { pc, session, answerSdp: pc.localDescription.sdp };
 }
 
@@ -531,9 +637,19 @@ export class NetHost {
     }
     if (this.acc > 0.2) this.acc = 0;
   }
+  // 发送队列积压保护：公网/中继带宽不足时若继续塞快照，只会在通道里越积越慢（输入延迟飙升）。
+  // 只要有一个客机的发送缓冲超过阈值，就整体跳过这一帧（且不提交差值状态，下一帧自动带上累计变化）。
+  _congested() {
+    for (const p of this.peers) {
+      if (p.gone || !p.session || !p.session.open) continue;
+      if ((p.session.bufferedAmount || 0) > 48000) return true;
+    }
+    return false;
+  }
   sendSnapshot() {
     const g = this.game;
     if (!g.ships || !g.ships.length) return;
+    if (this._congested()) return;
     const snaps = [];
     for (let i = 0; i < g.ships.length; i++) snaps.push(this._shipSnap(g.ships[i], i));
     const base = { t: 's', ts: r3(g.time), s: snaps.map(r => r.o), w: g.weapons.captureNet() };
@@ -611,6 +727,8 @@ export class NetGuest {
     this.dead = false; this.rtt = 0;
     this.kf = [];
     this.delay = 0.09;
+    this._jitter = 0.015;   // 快照到达间隔抖动的滑动平均（秒）
+    this._lastArr = 0;      // 上一帧快照到达时间（performance.now ms）
     this.pingT = -9;
     this.inAcc = 0; this.lastSig = ''; this.contactT = 0;
     this._synced = false;
@@ -622,7 +740,9 @@ export class NetGuest {
   onMsg(m) {
     const g = this.game;
     if (m.t === 's') {
-      this.applySnap(m, performance.now() / 1000);
+      const nowMs = performance.now();
+      this._noteArrival(nowMs);
+      this.applySnap(m, nowMs / 1000);
     } else if (m.t === 'ping') {
       this.session.send({ t: 'pong', ts: m.ts });
     } else if (m.t === 'pong') {
@@ -688,6 +808,19 @@ export class NetGuest {
     if (!instant && this.inAcc < interval) return;
     this.inAcc = 0; this.lastSig = sig;
     this.session.send(msg);
+  }
+
+  // 统计快照到达抖动（只统计正常间隔，忽略暂停/卡顿后的长间隔）
+  _noteArrival(nowMs) {
+    if (this._lastArr) {
+      const gap = (nowMs - this._lastArr) / 1000;
+      if (gap > 0.005 && gap < 0.4) {
+        const dev = Math.min(0.15, Math.abs(gap - SNAP_DT));
+        this._jitter += (dev - this._jitter) * 0.12;
+        if (this._jitter < 0.002) this._jitter = 0.002;
+      }
+    }
+    this._lastArr = nowMs;
   }
 
   applySnap(m, t) {
@@ -816,6 +949,13 @@ export class NetGuest {
     if (this.dead) return;
     const g = this.game, t = now / 1000;
     if (t - this.pingT >= 1.0) { this.pingT = t; this.session.send({ t: 'ping', ts: now }); }
+    // 自适应插值延迟：公网抖动大时缓冲更深（少追帧），网络平稳时逐步收回（低延迟）；逐步变化避免画面跳变
+    const targetDelay = interpTargetDelay(this._jitter);
+    if (this.delay !== targetDelay) {
+      const delta = targetDelay - this.delay;
+      const maxStep = dt * 0.15;
+      this.delay += Math.abs(delta) <= maxStep ? delta : Math.sign(delta) * maxStep;
+    }
     const rt = t - this.delay;
     const ships = g.ships;
     for (let i = 0; i < ships.length; i++) {
@@ -824,14 +964,25 @@ export class NetGuest {
       const c = kf.cur, p = kf.prev;
       let x = c.x, z = c.z, heading = c.heading, roll = c.roll, pitch = c.pitch, ex = c.extraCells;
       if (p && c.t > p.t) {
-        const w = clamp((rt - p.t) / (c.t - p.t), 0, 1.3);
-        x = p.x + (c.x - p.x) * w; z = p.z + (c.z - p.z) * w;
-        heading = p.heading + angDiff(p.heading, c.heading) * w;
-        roll = p.roll + (c.roll - p.roll) * w; pitch = p.pitch + (c.pitch - p.pitch) * w;
-        ex = p.extraCells + (c.extraCells - p.extraCells) * w;
+        const seg = c.t - p.t;
+        const u = (rt - p.t) / seg;
+        if (u <= 1) {
+          const w = Math.max(0, u);
+          x = p.x + (c.x - p.x) * w; z = p.z + (c.z - p.z) * w;
+          heading = p.heading + angDiff(p.heading, c.heading) * w;
+          roll = p.roll + (c.roll - p.roll) * w; pitch = p.pitch + (c.pitch - p.pitch) * w;
+          ex = p.extraCells + (c.extraCells - p.extraCells) * w;
+        } else {
+          // 已越过最新关键帧（网络抖动或短时丢包）：从最新关键帧按速度/转向短时外推，保持运动连贯不冻结
+          const dtt = Math.min(0.25, rt - c.t);
+          x = c.x + Math.cos(c.heading) * c.speed * dtt;
+          z = c.z - Math.sin(c.heading) * c.speed * dtt;
+          heading = c.heading + c.turnRate * dtt;
+          roll = c.roll; pitch = c.pitch; ex = c.extraCells;
+        }
       } else if (rt > c.t) {
         // 只有一个关键帧时按速度短时外推
-        const dtt = Math.min(0.12, rt - c.t);
+        const dtt = Math.min(0.25, rt - c.t);
         x = c.x + Math.cos(c.heading) * c.speed * dtt;
         z = c.z - Math.sin(c.heading) * c.speed * dtt;
         heading = c.heading + c.turnRate * dtt;

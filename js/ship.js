@@ -1,9 +1,10 @@
 // 战斗中的军舰：方块级毁伤、真实浮力/进水/倾覆、动力、武器实时状态
 import * as THREE from '../lib/three.module.js';
-import { TT, blockSize, blockDims, blockStrength, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.0';
-import { fullStats, computeStats, computePropulsion, propWeights } from './shipdata.js?v=0.1.0';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.0';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.0';
+import { TT, blockSize, blockDims, blockStrength, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.1';
+import { fullStats, computeStats, computePropulsion, propWeights, propUnderwater, powerThrustCap, PROP_TURN_PER_THRUST } from './shipdata.js?v=0.1.1';
+import { reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.1';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.1';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
 
 function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
 const STEEL_D = 7.85, SEA = 1.025;
@@ -43,6 +44,9 @@ export class Warship {
     this.lostCells = 0; this.lostWet = 0;
     this.inertiaX = 0.2; this.inertiaZ = 0.6;
     this.velSX = 0; this.velSZ = 0;
+    this._collisionCd = 0;      // 撞击伤害冷却（避免持续接触每帧结算）
+    this._integrityDirty = false; // 有方块被摧毁，待做连通性/悬空结构检查
+    this._collapsing = false;
     this.build();
     this.game.scene.add(this.group);
   }
@@ -71,9 +75,12 @@ export class Warship {
     }
     this.cellMap = new Map();
     for (const wb of this.blocks) for (const c of wb.cells) this.cellMap.set(c[0] + ',' + c[1] + ',' + c[2], wb);
-    // 动力来源（涡轮机）总功率：全部被毁 → 失去动力（thrustRatio/turnWeightRatio 归零）
+    // 动力来源总功率（涡轮机 + 反应堆）：全部被毁 → 失去动力（thrustRatio/turnWeightRatio 归零）
     this.engineTotalPower = 0;
-    for (const wb of this.blocks) if (wb.type === 'turbine') this.engineTotalPower += (wb.params.power ?? 250);
+    for (const wb of this.blocks) {
+      if (wb.type === 'turbine') this.engineTotalPower += (wb.params.power ?? 250);
+      else if (wb.type === 'reactor') this.engineTotalPower += reactorPowerMW(wb.params);
+    }
     // 空心舱室运行时状态：被击穿的舱室按破口面积与水头灌水；未击穿的舱室保持气密提供浮力
     this.airComps = [];
     this.airMap = new Map();
@@ -137,8 +144,27 @@ export class Warship {
     for (let dx = 0; dx < s[0]; dx++) for (let dy = 0; dy < s[1]; dy++) for (let dz = 0; dz < s[2]; dz++) wb.cells.push([wb.x + dx, wb.y + dy, wb.z + dz]);
     const pw = propWeights(wb, this.stats0);
     wb.thrustW = pw.thrust; wb.turnW = pw.turn;
+    // 螺旋桨初始浸没状态：必须完全在水下才有动力（运行时每步会按实际横倾/纵倾/下沉重新判定）
+    wb.wet = b.type === 'propeller' ? propUnderwater(wb, this.stats0.waterlineY) : true;
     this.totalThrustW += pw.thrust; this.totalTurnW += pw.turn;
     return wb;
+  }
+
+  // 实时判断每个螺旋桨是否仍完全浸没在水下：考虑进水下沉与船体横倾/纵倾（水面在船体局部坐标中不再水平）
+  updatePropWet() {
+    const st0 = this.stats0;
+    if (!st0) return;
+    const wlBase = st0.waterlineY + this.sinkDepth();
+    const comX = st0.com.x, comZ = st0.com.z;
+    for (const b of this.blocks) {
+      if (b.type !== 'propeller') continue;
+      if (!b.alive) { b.wet = false; continue; }
+      const s = b.size;
+      const gx = b.x + s[0] / 2, gz = b.z + s[2] / 2;
+      // 与破口进水使用同一近似水位：船体倾斜会把一舷/一端的螺旋桨抬出水面
+      const wlAt = wlBase - this.pitch * (gx - comX) + this.roll * (gz - comZ);
+      b.wet = propUnderwater(b, wlAt);
+    }
   }
 
   // 战斗中应急添加方块（损管维修）
@@ -231,28 +257,45 @@ export class Warship {
   aliveWeapons() { return this.blocks.filter(b => b.alive && TT[b.type].cat === 'weapon'); }
   damageRatio() { return this.totalCells > 0 ? this.lostCells / this.totalCells : 0; }
 
-  // 存活动力来源（涡轮机）功率比例：损坏后按损失比例掉推力；全部损坏 → 0（失去动力）
+  // 存活动力来源（涡轮机 + 反应堆）总功率：损坏后按损失比例掉推力；全部损坏 → 0（失去动力）
   enginePowerAlive() {
     let p = 0;
-    for (const b of this.blocks) if (b.alive && b.type === 'turbine') p += (b.params.power ?? 250);
+    for (const b of this.blocks) {
+      if (!b.alive) continue;
+      if (b.type === 'turbine') p += (b.params.power ?? 250);
+      else if (b.type === 'reactor') p += reactorPowerMW(b.params);
+    }
     return p;
+  }
+  // 反应堆对导弹的加成：每座存活反应堆 +3% × (输出/100)，作用于垂发射程与导弹飞行速度
+  missileBoost() {
+    let b = 0;
+    for (const x of this.blocks) if (x.alive && x.type === 'reactor') b += 0.03 * reactorOutputFactor(x.params);
+    return 1 + b;
   }
   engineRatio() {
     if (!(this.engineTotalPower > 0)) return 1;
     return clamp(this.enginePowerAlive() / this.engineTotalPower, 0, 1);
   }
-  // 当前推进 / 转向 / 速度（考虑动力块毁伤 与 动力来源损坏）
+  // 当前推进 / 转向 / 速度（考虑动力块毁伤、动力来源损坏、螺旋桨出水停转，以及动力系统总功率上限）
   thrustRatio() {
-    if (this.totalThrustW <= 0) return 0;
-    let alive = 0;
-    for (const b of this.blocks) if (b.alive) alive += b.thrustW;
-    return clamp(alive / this.totalThrustW, 0, 1) * this.engineRatio();
+    const base = this.stats0.thrust;
+    if (!(base > 1e-6)) return 0;
+    let rawAlive = 0;
+    for (const b of this.blocks) if (b.alive && !(b.type === 'propeller' && b.wet === false)) rawAlive += b.thrustW;
+    // 可用涡轮功率决定当前动力上限：涡轮损坏后，功率上限同步下降，多余螺旋桨不再能顶替
+    const capNow = powerThrustCap(this.enginePowerAlive());
+    const eff = Math.min(rawAlive, capNow) * this.engineRatio();
+    return clamp(eff / base, 0, 1);
   }
   turnWeightRatio() {
-    if (this.totalTurnW <= 0) return 0;
-    let alive = 0;
-    for (const b of this.blocks) if (b.alive) alive += b.turnW;
-    return clamp(alive / this.totalTurnW, 0, 1) * this.engineRatio();
+    const base = this.stats0.turnPower;
+    if (!(base > 1e-6)) return 0;
+    let rawAlive = 0;
+    for (const b of this.blocks) if (b.alive && !(b.type === 'propeller' && b.wet === false)) rawAlive += b.turnW;
+    const capNow = powerThrustCap(this.enginePowerAlive()) * PROP_TURN_PER_THRUST;
+    const eff = Math.min(rawAlive, capNow) * this.engineRatio();
+    return clamp(eff / base, 0, 1);
   }
   maxSpeedNow() { return this.stats0.speed * this.thrustRatio(); }
 
@@ -396,6 +439,7 @@ export class Warship {
       this.blastDamage(bp, dmg, opts.radius, opts);
     } else this.damageBlock(res.block, dmg, opts);
     this.checkSunk(opts.killer);
+    if (this._integrityDirty) this.collapseFloating(opts.killer);
     return { hit: true, point: hitW, block: res.block };
   }
 
@@ -430,6 +474,7 @@ export class Warship {
 
   destroyBlock(b, opts = {}) {
     if (!b.alive) return;
+    this._integrityDirty = true;
     b.alive = false; b.hp = 0;
     const wp = this.tmpV.set(b.lx, b.ly, b.lz).applyMatrix4(this.body.matrixWorld).clone();
     if (this.game.effects && !opts.silent) {
@@ -512,6 +557,7 @@ export class Warship {
         else { this.game.effects.explosion(p, 2.4, { color: 0xffaa44 }); this.game.sfx.explosion(p, 2.2); this.game.shakeAt?.(p, 0.4); }
         this.takeHit(p, dmg, { radius: r, chain: true, block: aliveB, big: true, killer: opts.killer || this.lastHitBy });
         if (type !== 'reactor') this.damageBlock(aliveB, dmg * 4, { chain: true, killer: opts.killer });
+        if (this._integrityDirty) this.collapseFloating(opts.killer || this.lastHitBy);
       }});
       if (b.type === 'reactor') chain(0.5 + Math.random() * 0.4, 'reactor', 420, 2.2);
       else if (b.type === 'boiler') chain(0.3, 'boiler', 150, 1.8);
@@ -543,6 +589,109 @@ export class Warship {
     if (this.status === 'dead') return;
     this.alive = false; this.status = 'dead';
     this.game.onShipDead(this, reason);
+  }
+
+  // ---------- 结构完整性：被炸断后与主船体不连通的悬空残块必须脱落 ----------
+  // 判定：按方块格子 6 邻接（共面相邻）做连通分量；面积最大的连通块视为主船体，
+  // 其余连通块视为“中间被炸断后仍悬在空中”的残块，整体脱落并计入战损（不再飘在空中）。
+  collapseFloating(killer) {
+    if (this._collapsing || this.status === 'dead') return 0;
+    this._integrityDirty = false;
+    const alive = this.blocks.filter(b => b.alive);
+    if (alive.length <= 1) return 0;
+    const cellMap = this.cellMap;
+    if (!cellMap) return 0;
+    this._collapsing = true;
+    let removed = 0;
+    try {
+      const visited = new Set();
+      const comps = [];
+      const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+      for (const b0 of alive) {
+        if (visited.has(b0)) continue;
+        const comp = [];
+        const stack = [b0];
+        visited.add(b0);
+        let cells = 0;
+        while (stack.length) {
+          const cur = stack.pop();
+          comp.push(cur);
+          cells += cur.size[0] * cur.size[1] * cur.size[2];
+          for (const c of cur.cells) {
+            for (let d = 0; d < 6; d++) {
+              const nb = cellMap.get((c[0] + DIRS[d][0]) + ',' + (c[1] + DIRS[d][1]) + ',' + (c[2] + DIRS[d][2]));
+              if (nb && nb.alive && !visited.has(nb)) { visited.add(nb); stack.push(nb); }
+            }
+          }
+        }
+        comps.push({ comp, cells });
+      }
+      if (comps.length <= 1) return 0;
+      // 最大连通块保留为主船体（按格子数，其次方块数）
+      comps.sort((a, b) => (b.cells - a.cells) || (b.comp.length - a.comp.length));
+      const detached = [];
+      for (let i = 1; i < comps.length; i++) for (const b of comps[i].comp) detached.push(b);
+      if (!detached.length) return 0;
+      // 脱落位置烟尘/水花提示（取所有脱落块质心）
+      let sx = 0, sy = 0, sz = 0;
+      for (const b of detached) { sx += b.lx; sy += b.ly; sz += b.lz; }
+      const n = detached.length;
+      const cp = this.tmpV ? this.tmpV.set(sx / n, sy / n, sz / n).applyMatrix4(this.body.matrixWorld).clone() : null;
+      if (cp && this.game.effects) {
+        this.game.effects.smoke(cp, 1.6 + Math.min(2.4, n * 0.12), 0x4a4a4a, 1.5);
+        if (Math.abs(cp.y) < 6) { const wp = cp.clone(); wp.y = Math.max(0.2, wp.y); this.game.effects.waterBoom(wp, 1.1); }
+      }
+      if (cp && this.game.sfx) this.game.sfx.explosion(cp, 0.7);
+      for (const b of detached) {
+        if (!b.alive) continue;
+        this.destroyBlock(b, { silent: true, chain: true, collapse: true, blast: true, killer });
+        removed++;
+      }
+    } finally {
+      this._collapsing = false;
+      this._integrityDirty = false;
+    }
+    if (removed > 0) this.checkSunk(killer);
+    return removed;
+  }
+
+  // ---------- 船体碰撞：接触点附近的方块与结构强度 ----------
+  collisionContact(wx, wz) {
+    const c = Math.cos(this.heading), s = Math.sin(this.heading);
+    const dx = wx - this.x, dz = wz - this.z;
+    const gx = dx * c - dz * s + this.origin.x;
+    const gz = dx * s + dz * c + this.origin.z;
+    const gy = this.stats0.waterlineY; // 接触发生在水线附近，优先取船壳侧面方块
+    const cand = [];
+    for (const b of this.blocks) {
+      if (!b.alive) continue;
+      const ddx = Math.max(b.x - gx, 0, gx - (b.x + b.size[0]));
+      const ddy = Math.max(b.y - gy, 0, gy - (b.y + b.size[1]));
+      const ddz = Math.max(b.z - gz, 0, gz - (b.z + b.size[2]));
+      const d = Math.hypot(ddx, ddy, ddz);
+      if (d <= 2.6) cand.push([d, b]);
+    }
+    cand.sort((a, b) => a[0] - b[0]);
+    const blocks = cand.slice(0, 4).map(x => x[1]);
+    let strength = 0;
+    for (const b of blocks) strength += Math.max(1, blockStrength(b.type, b.params));
+    return { blocks, strength };
+  }
+  // 碰撞伤害：直接作用在接触处方块（不触发殉爆链），随后结算悬空结构/沉没
+  applyCollisionDamage(blocks, dmg, opts = {}) {
+    if (!(dmg > 0) || !blocks || !blocks.length) return 0;
+    const alive = blocks.filter(b => b.alive);
+    if (!alive.length) return 0;
+    const per = dmg / alive.length;
+    let applied = 0;
+    for (const b of alive) {
+      if (!b.alive) continue;
+      this.damageBlock(b, per, { silent: true, chain: true, collision: true, blast: true, killer: opts.killer });
+      applied += per;
+    }
+    if (this._integrityDirty) this.collapseFloating(opts.killer);
+    this.checkSunk(opts.killer);
+    return applied;
   }
 
   // ---------- 武器 ----------
@@ -615,8 +764,11 @@ export class Warship {
   // ---------- 物理 ----------
   step(dt) {
     if (this.status === 'dead') return;
+    if (this._integrityDirty) this.collapseFloating();
     const st = this.stats0;
     if (this.sinking) { this.sunkTimer += dt; if (this.sunkTimer > 7.5) this.die('sunk'); return; }
+    // 先按当前下沉/横倾/纵倾刷新螺旋桨是否在水下：出水的螺旋桨不产生推力/转向
+    this.updatePropWet();
     const tr = this.thrustRatio();
     const maxS = st.speed * tr;
     const wanted = maxS * clamp(this.throttle, -0.45, 1);
@@ -768,13 +920,17 @@ export class Warship {
     this.pos.set(this.x, wave + yOff - this.wlRel, this.z);
     this.group.position.copy(this.pos);
     this.group.rotation.set(0, this.heading, 0);
-    this.body.rotation.set(this.pitch, 0, this.roll, 'YXZ');
+    this.body.rotation.set(this.roll, 0, this.pitch, 'YXZ'); // 船体纵轴为 +X：roll 绕 X（左右横倾）、pitch 绕 Z（艏艉纵倾）
     if (this.batch && this.batch.dirty) this.batch.flush();
     // 部件动画
     for (const b of this.blocks) {
       if (!b.alive) continue;
       if (b.type === 'radar' && b.meta.dish) b.meta.dish.rotation.y += dt * 2.4;
-      if (b.type === 'propeller' && b.meta.prop) b.meta.prop.rotation.x += dt * (this.speed * 7 + 1);
+      if (b.type === 'propeller' && b.meta.prop) {
+        // 螺旋桨出水（未完全浸没）或失去动力/沉没时桨叶停转；在水下时随航速/油门转动
+        const canSpin = b.wet !== false && this.alive && !this.sinking && this.engineRatio() > 0;
+        if (canSpin) b.meta.prop.rotation.x += dt * (Math.abs(this.speed) * 7 + 1.5 + Math.abs(this.throttle || 0) * 5);
+      }
       if (b.type === 'ciws' && b.meta.radar) {
         if (b.ciwsBurst > 0) {
           b.meta.radar.material.emissiveIntensity = 1.5 + Math.random() * 2.5;
@@ -803,7 +959,7 @@ export class Warship {
     if (this.pos) this.pos.set(this.x, y, this.z);
     this.group.position.set(this.x, y, this.z);
     this.group.rotation.set(0, this.heading, 0);
-    this.body.rotation.set(this.pitch, 0, this.roll, 'YXZ');
+    this.body.rotation.set(this.roll, 0, this.pitch, 'YXZ'); // 船体纵轴为 +X：roll 绕 X（左右横倾）、pitch 绕 Z（艏艉纵倾）
     this.group.updateMatrixWorld(true);
   }
   // 联机客机：按主机快照切换方块存活（只改渲染/碰撞映射，不跑本地毁伤逻辑）

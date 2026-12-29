@@ -1,8 +1,8 @@
 // AI 舰长：感知（受雷达范围限制）、机动、炮击、鱼雷、导弹、损管
 import * as THREE from '../lib/three.module.js';
-import { rangeOf, damageOf, TT, TORPEDO_SPEED, ROCKET_SPEED } from './data.js?v=0.1.0';
-import { clamp, angDiff, waveHeight } from './naval.js?v=0.1.0';
-import { aimRotaryAt, launchMissile, muzzleSpeedOf, predictAimPoint, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.0';
+import { rangeOf, damageOf, TT, TORPEDO_SPEED, ROCKET_SPEED } from './data.js?v=0.1.1';
+import { clamp, angDiff, waveHeight } from './naval.js?v=0.1.1';
+import { aimRotaryAt, launchMissile, muzzleSpeedOf, predictAimPoint, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.1';
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 // 所有 AI 战舰统一火控水平：不再随舰船等级提升（战列舰不会因为等级高而打得更准）
@@ -178,7 +178,7 @@ export function updateAI(game, ship, dt) {
     const vlsList = ship.blocks.filter(b => b.alive && b.type === 'vls' && b.ammo > 0);
     if (vlsList.length) {
       const b = vlsList[0];
-      const range = rangeOf('vls', b.params) * (1 + 0.03 * countAlive(ship, 'reactor'));
+      const range = rangeOf('vls', b.params) * (ship.missileBoost ? ship.missileBoost() : 1);
       const dist = Math.hypot(target.x - ship.x, target.z - ship.z);
       if (dist <= range * 0.95) {
         if (launchMissile(game, ship, b, target, { cruiseAlt: 14 })) {

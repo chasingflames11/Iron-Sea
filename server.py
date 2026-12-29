@@ -1,36 +1,45 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Iron Sea（钢铁怒海）· 联机网关（静态文件 + 房间信令 + 启动权威战斗服务）
+"""Iron Sea（钢铁怒海）· 联机网关（静态文件 + 房间信令 + 公网中继 + 启动权威战斗服务）
 
 用法：
     python server.py                # 监听 0.0.0.0:8765
     python server.py --port 9000
+    python server.py --public-url https://boat.example.com
+    python server.py --turn turn:1.2.3.4:3478 --turn-user u --turn-pass p
 
 功能：
   1. 把本目录作为静态网站提供（index.html / js / css / lib / vendor ...）
-  2. 提供极简房间信令接口（无第三方依赖）：
+  2. 提供房间信令接口（无第三方依赖）：
      - GET  /api/ping                         服务探活
-     - GET  /api/rooms                        局域网房间列表
+     - GET  /api/ice                          STUN/TURN 配置（供公网 WebRTC 直连穿透 NAT）
+     - GET  /api/rooms                        房间列表
      - POST /api/rooms                        {cid,name} 创建房间 → 4 位房间码
      - POST /api/rooms/<code>/join            {cid,name} 加入房间（最多 8 人）
      - POST /api/rooms/<code>/leave           {cid} 离开房间（房主离开则解散房间）
-     - POST /api/rooms/<code>/signal          {from,to,data} 转发 WebRTC 信令
+     - POST /api/rooms/<code>/signal          {from,to,data} 转发 WebRTC 信令（offer/answer/候选）
      - GET  /api/rooms/<code>/poll?cid=&since=&timeout=  长轮询获取房间事件
+  3. 提供 WebSocket 中继（GET /ws/relay?code=&cid=&role=host|guest[&target=]）：
+     当双方位于严格 NAT / 防火墙后导致 WebRTC 点对点直连失败时，对局数据自动改经本服务器中继，
+     公网也能连上（无需额外部署 TURN）。
 
-对局拓扑（默认，v0.2 服务器权威）：
-  房间列表 / 房间码 / 大厅选边仍由房主浏览器的 WebRTC 房间管理；
-  但战斗开始后，全部物理/武器/毁伤/舰载机模拟运行在本机启动的 Node 权威战斗服务
-  （authority.mjs，默认端口 8766，WebSocket /ws）上。所有玩家（包括房主）都用浏览器
-  连接它、发送输入并接收 20Hz 快照做插值渲染 —— 房主浏览器不再参与战斗计算。
-  旧版兼容模式：--no-authority 时回退为房主浏览器权威 + WebRTC P2P（仅局域网）。
+对局拓扑（默认，服务器权威）：
+  战斗开始后，全部物理/武器/毁伤/舰载机模拟运行在本机启动的 Node.exe 权威战斗服务
+  authority.mjs（默认端口 8766，WebSocket /ws）上。所有玩家（包括房主）的浏览器都连接它、
+  发送输入并接收 20Hz 快照做插值渲染 —— 房主浏览器不再参与战斗计算，房主退出对局继续。
+  大厅（选边/准备/换船）仍走房间信令 + 房主浏览器的 DataChannel（WebRTC 优先，失败自动走本服务器中继）。
+  旧版兼容模式：--no-authority 时回退为房主浏览器权威（WebRTC/中继）。
 """
 import argparse
 import atexit
+import base64
+import hashlib
 import json
 import os
 import random
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -45,8 +54,21 @@ MAX_MEMBERS = 8
 PEER_TTL = 28.0     # 玩家心跳超时（秒）：客户端长轮询期间至少每 12 秒一次请求
 ROOM_TTL = 24.0     # 房主心跳超时：超时后房间自动解散
 POLL_MAX = 15.0
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
-# 权威战斗服务（本机 Node 子进程，authority.mjs）的运行状态
+# 公网 WebRTC 默认 STUN（国内/国际各取几个实测可用的；客户端连不上时自动回退服务器中继）
+DEFAULT_STUN = [
+    'stun:stun.miwifi.com:3478',
+    'stun:stun.chat.bilibili.com:3478',
+    'stun:stun.cloudflare.com:3478',
+    'stun:stun.nextcloud.com:443',
+    'stun:global.stun.twilio.com:3478',
+]
+ICE_SERVERS = [{'urls': u} for u in DEFAULT_STUN]
+PUBLIC_URL = ''
+LAN_URLS = []
+
+# ================= 权威战斗服务（本机 Node 子进程，authority.mjs）状态 =================
 AUTHORITY = {'proc': None, 'port': None, 'ok': False, 'check_at': 0.0}
 
 
@@ -63,20 +85,20 @@ def authority_status():
     """当前权威战斗服务是否在线（1 秒缓存）"""
     if not AUTHORITY['port']:
         return False
-    now = time.time()
-    if now - AUTHORITY['check_at'] < 1.0:
+    nowt = time.time()
+    if nowt - AUTHORITY['check_at'] < 1.0:
         return AUTHORITY['ok']
     proc = AUTHORITY['proc']
     if proc is not None and proc.poll() is not None:
         AUTHORITY['ok'] = False
     else:
         AUTHORITY['ok'] = authority_health(AUTHORITY['port'])
-    AUTHORITY['check_at'] = now
+    AUTHORITY['check_at'] = nowt
     return AUTHORITY['ok']
 
 
 def authority_public_url():
-    """可选：反向代理 / 公网部署时用 AUTHORITY_PUBLIC_URL 指定外部可访问的权威服务地址（如 https://battle.example.com）"""
+    """可选：公网/反代时用 AUTHORITY_PUBLIC_URL 指定外部可访问的权威服务地址（如 https://battle.example.com）"""
     return (os.environ.get('AUTHORITY_PUBLIC_URL') or '').strip() or None
 
 
@@ -135,8 +157,139 @@ def now():
     return time.time()
 
 
+class WSConn:
+    """极简 RFC6455 WebSocket 连接（仅用于中继，二进制/text 帧透传，无第三方依赖）"""
+
+    def __init__(self, handler, role, code, cid, target=''):
+        self.sock = handler.connection
+        self.rfile = handler.rfile
+        self.role = role
+        self.code = code
+        self.cid = cid
+        self.target = target
+        self.lock = threading.Lock()
+        self.alive = True
+        self._frag_op = None
+        self._frag = bytearray()
+
+    # ---------- 发送 ----------
+    def _send_frame(self, opcode, payload):
+        n = len(payload)
+        head = bytearray()
+        head.append(0x80 | (opcode & 0x0F))
+        if n < 126:
+            head.append(n)
+        elif n < 65536:
+            head.append(126)
+            head.extend(struct.pack('>H', n))
+        else:
+            head.append(127)
+            head.extend(struct.pack('>Q', n))
+        with self.lock:
+            if not self.alive:
+                return False
+            try:
+                self.sock.sendall(bytes(head) + payload)
+                return True
+            except Exception:
+                self.alive = False
+                return False
+
+    def send_payload(self, data):
+        return self._send_frame(0x2, data)
+
+    def close(self):
+        try:
+            self._send_frame(0x8, struct.pack('>H', 1000))
+        except Exception:
+            pass
+        self.kill()
+
+    def kill(self):
+        self.alive = False
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+    # ---------- 接收 ----------
+    def _read_exact(self, n):
+        data = self.rfile.read(n)
+        if data is None or len(data) < n:
+            raise EOFError()
+        return data
+
+    def _read_frame(self):
+        h = self._read_exact(2)
+        b0, b1 = h[0], h[1]
+        fin = (b0 & 0x80) != 0
+        opcode = b0 & 0x0F
+        masked = (b1 & 0x80) != 0
+        ln = b1 & 0x7F
+        if ln == 126:
+            ln = struct.unpack('>H', self._read_exact(2))[0]
+        elif ln == 127:
+            ln = struct.unpack('>Q', self._read_exact(8))[0]
+        if ln > 4 * 1024 * 1024:
+            raise ValueError('frame too large')
+        mask = self._read_exact(4) if masked else None
+        data = bytearray(self._read_exact(ln)) if ln else bytearray()
+        if masked and ln:
+            for i in range(ln):
+                data[i] ^= mask[i & 3]
+        return fin, opcode, bytes(data)
+
+    def serve(self, hub):
+        try:
+            while self.alive:
+                fin, op, data = self._read_frame()
+                if op == 0x8:       # close
+                    break
+                if op == 0x9:       # ping → pong
+                    self._send_frame(0xA, data)
+                    continue
+                if op == 0xA:       # pong
+                    continue
+                if op in (0x1, 0x2):    # text / binary
+                    if fin:
+                        msg = data
+                    else:
+                        self._frag_op = op
+                        self._frag = bytearray(data)
+                        continue
+                elif op == 0x0:         # continuation
+                    if self._frag_op is None:
+                        continue
+                    self._frag.extend(data)
+                    if not fin:
+                        continue
+                    msg = bytes(self._frag)
+                    self._frag_op = None
+                    self._frag = bytearray()
+                else:
+                    continue
+                if msg:
+                    hub.relay_forward(self, msg)
+        except Exception:
+            pass
+        finally:
+            self.alive = False
+            try:
+                hub.relay_detach(self)
+            except Exception:
+                pass
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+
+
 class Hub:
-    """线程安全的房间/信令中心"""
+    """线程安全的房间/信令/中继中心"""
 
     def __init__(self):
         self.lock = threading.RLock()
@@ -157,12 +310,58 @@ class Hub:
     def _broadcast_locked(self, room, ev):
         self._push_locked(room, ev)
 
+    def _relay_state_locked(self, room):
+        rl = room.get('relay')
+        if rl is None:
+            rl = {'guests': {}, 'hosts': {}, 'pend_host': {}, 'pend_guest': {}}
+            room['relay'] = rl
+        return rl
+
+    @staticmethod
+    def _relay_push(pend, key, payload):
+        q = pend.get(key)
+        if q is None:
+            q = pend[key] = []
+        q.append(payload)
+        if len(q) > 240:
+            del q[:len(q) - 200]
+
+    def _relay_drop_peer_locked(self, room, cid):
+        rl = room.get('relay')
+        if not rl:
+            return
+        g = rl['guests'].pop(cid, None)
+        h = rl['hosts'].pop(cid, None)
+        rl['pend_host'].pop(cid, None)
+        rl['pend_guest'].pop(cid, None)
+        for c in (g, h):
+            if c is not None:
+                try:
+                    c.kill()
+                except Exception:
+                    pass
+
+    def _relay_close_locked(self, room):
+        rl = room.get('relay')
+        if not rl:
+            return
+        for c in list(rl['guests'].values()) + list(rl['hosts'].values()):
+            try:
+                c.kill()
+            except Exception:
+                pass
+        rl['guests'].clear()
+        rl['hosts'].clear()
+        rl['pend_host'].clear()
+        rl['pend_guest'].clear()
+
     def _close_room_locked(self, room, reason='closed'):
         if room.get('closed'):
             return
         room['closed'] = True
         self._broadcast_locked(room, {'type': 'closed', 'reason': reason})
         self.rooms.pop(room['code'], None)
+        self._relay_close_locked(room)
 
     def _remove_member_locked(self, room, cid):
         m = room['members'].pop(cid, None)
@@ -171,6 +370,7 @@ class Hub:
         if cid == room['host']:
             self._close_room_locked(room, 'host_left')
         else:
+            self._relay_drop_peer_locked(room, cid)
             self._broadcast_locked(room, {'type': 'leave', 'id': cid})
             if not room['members']:
                 self.rooms.pop(room['code'], None)
@@ -319,6 +519,101 @@ class Hub:
                 if room and cid in room['members']:
                     room['members'][cid]['last'] = now()
 
+    # ---------- WebSocket 中继 ----------
+    def relay_check(self, code, cid, role, target=''):
+        with self.lock:
+            self._sweep_locked()
+            room = self.rooms.get(code)
+            if not room or room.get('closed'):
+                return '房间不存在或已关闭'
+            if cid not in room['members']:
+                return '你已不在房间中'
+            if role == 'host':
+                if cid != room['host']:
+                    return '只有房主可以建立中继'
+                if target not in room['members'] or target == cid:
+                    return '对方已离开房间'
+            elif role == 'guest':
+                if cid == room['host']:
+                    return '房主无需客机中继'
+            else:
+                return '未知角色'
+            return None
+
+    def relay_attach(self, conn):
+        """注册中继连接：先把之前积压的帧按顺序发给它，再注册为可接收新帧的对端。"""
+        old = None
+        while True:
+            with self.lock:
+                self._sweep_locked()
+                room = self.rooms.get(conn.code)
+                if not room or room.get('closed'):
+                    return '房间不存在或已关闭'
+                if conn.cid not in room['members']:
+                    return '你已不在房间中'
+                rl = self._relay_state_locked(room)
+                if conn.role == 'host':
+                    q = rl['pend_host'].pop(conn.target, None)
+                    cur = rl['hosts'].get(conn.target)
+                else:
+                    q = rl['pend_guest'].pop(conn.cid, None)
+                    cur = rl['guests'].get(conn.cid)
+                if not q:
+                    if cur is not None and cur is not conn:
+                        old = cur
+                    if conn.role == 'host':
+                        rl['hosts'][conn.target] = conn
+                    else:
+                        rl['guests'][conn.cid] = conn
+                    break
+            for frame in q:
+                conn.send_payload(frame)
+        if old is not None:
+            try:
+                old.kill()
+            except Exception:
+                pass
+        return None
+
+    def relay_forward(self, src, payload):
+        if not payload:
+            return
+        dst = None
+        with self.lock:
+            room = self.rooms.get(src.code)
+            if not room or room.get('closed'):
+                return
+            rl = room.get('relay')
+            if not rl:
+                return
+            if src.role == 'host':
+                dst = rl['guests'].get(src.target)
+                if dst is None:
+                    self._relay_push(rl['pend_guest'], src.target, payload)
+                    return
+            else:
+                dst = rl['hosts'].get(src.cid)
+                if dst is None:
+                    self._relay_push(rl['pend_host'], src.cid, payload)
+                    return
+        if dst is not None and dst is not src:
+            dst.send_payload(payload)
+
+    def relay_detach(self, conn):
+        with self.lock:
+            room = self.rooms.get(conn.code)
+            if not room:
+                return
+            rl = room.get('relay')
+            if not rl:
+                return
+            if conn.role == 'host':
+                if rl['hosts'].get(conn.target) is conn:
+                    rl['hosts'].pop(conn.target, None)
+            else:
+                if rl['guests'].get(conn.cid) is conn:
+                    rl['guests'].pop(conn.cid, None)
+
 
 HUB = Hub()
 
@@ -417,20 +712,61 @@ class Handler(SimpleHTTPRequestHandler):
             pass
         super().end_headers()
 
+    # ---------- WebSocket 中继 ----------
+    def _ws_relay(self, u):
+        q = parse_qs(u.query)
+        code = (q.get('code') or [''])[0].strip().upper()
+        cid = (q.get('cid') or [''])[0]
+        role = (q.get('role') or [''])[0]
+        target = (q.get('target') or [''])[0] if role == 'host' else ''
+        if role not in ('host', 'guest') or not code or not cid:
+            return self._json({'ok': False, 'error': '参数错误'}, 400)
+        if 'websocket' not in (self.headers.get('Upgrade') or '').lower():
+            return self._json({'ok': False, 'error': '需要 WebSocket 升级'}, 400)
+        key = self.headers.get('Sec-WebSocket-Key')
+        if not key:
+            return self._json({'ok': False, 'error': '缺少 Sec-WebSocket-Key'}, 400)
+        err = HUB.relay_check(code, cid, role, target)
+        if err:
+            return self._json({'ok': False, 'error': err}, 403)
+        try:
+            accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode('ascii')).digest()).decode('ascii')
+            resp = ('HTTP/1.1 101 Switching Protocols\r\n'
+                    'Upgrade: websocket\r\n'
+                    'Connection: Upgrade\r\n'
+                    'Sec-WebSocket-Accept: %s\r\n\r\n' % accept)
+            self.wfile.write(resp.encode('ascii'))
+            self.wfile.flush()
+        except Exception:
+            return
+        self.close_connection = True
+        conn = WSConn(self, role, code, cid, target)
+        err = HUB.relay_attach(conn)
+        if err:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        conn.serve(HUB)
+
     # ---------- GET ----------
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
+        if p == '/ws/relay':
+            return self._ws_relay(u)
         if not p.startswith('/api/'):
             return super().do_GET()
         q = parse_qs(u.query)
         try:
             if p == '/api/ping':
                 auth_ok = authority_status()
-                return self._json({
-                    'ok': True, 'app': 'iron-sea-signal', 'version': 1, 'rooms': len(HUB.rooms),
-                    'authority': {'ok': auth_ok, 'port': AUTHORITY['port'] if auth_ok else None, 'url': authority_public_url()},
-                })
+                return self._json({'ok': True, 'app': 'iron-sea-signal', 'version': 1, 'rooms': len(HUB.rooms),
+                                   'features': ['relay', 'ice'], 'public': PUBLIC_URL, 'lan': LAN_URLS,
+                                   'authority': {'ok': auth_ok, 'port': AUTHORITY['port'] if auth_ok else None, 'url': authority_public_url()}})
+            if p == '/api/ice':
+                return self._json({'ok': True, 'iceServers': ICE_SERVERS, 'public': PUBLIC_URL, 'lan': LAN_URLS})
             if p == '/api/rooms':
                 return self._json(HUB.list_rooms())
             parts = [x for x in p.split('/') if x]
@@ -506,33 +842,63 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Iron Sea（钢铁怒海）联机网关（静态文件 + 房间信令 + 权威战斗服务）')
+    global ICE_SERVERS, PUBLIC_URL, LAN_URLS
+    ap = argparse.ArgumentParser(description='Iron Sea（钢铁怒海）联机网关（局域网 / 公网 + 权威战斗服务）')
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8765')))
     ap.add_argument('--host', default='0.0.0.0')
+    ap.add_argument('--public-url', default=os.environ.get('BOAT_PUBLIC_URL', ''),
+                    help='公网访问地址（如 https://boat.example.com），用于生成好友邀请链接')
+    ap.add_argument('--turn', action='append', default=[],
+                    help='额外下发的 TURN 地址（如 turn:1.2.3.4:3478），可多次指定')
+    ap.add_argument('--turn-user', default=os.environ.get('BOAT_TURN_USER', ''))
+    ap.add_argument('--turn-pass', default=os.environ.get('BOAT_TURN_PASS', ''))
+    ap.add_argument('--no-stun', action='store_true', help='不下发默认公共 STUN 服务器')
     ap.add_argument('--authority-port', type=int, default=int(os.environ.get('AUTHORITY_PORT', '0') or '0'),
                     help='权威战斗服务端口（默认 主端口+1，例如 8766）')
     ap.add_argument('--authority-host', default=os.environ.get('AUTHORITY_HOST', '0.0.0.0'))
     ap.add_argument('--no-authority', action='store_true',
-                    help='不启动服务器权威战斗服务，回退旧版房主浏览器权威 WebRTC 模式')
+                    help='不启动服务器权威战斗服务，回退旧版房主浏览器权威 WebRTC/中继模式')
     args = ap.parse_args()
+
+    servers = []
+    if not args.no_stun:
+        servers.extend({'urls': u} for u in DEFAULT_STUN)
+    for t in (args.turn or []):
+        o = {'urls': t}
+        if args.turn_user:
+            o['username'] = args.turn_user
+        if args.turn_pass:
+            o['credential'] = args.turn_pass
+        servers.append(o)
+    ICE_SERVERS = servers
+    PUBLIC_URL = (args.public_url or '').strip().rstrip('/')
+    LAN_URLS = ['http://%s:%d' % (ip, args.port) for ip in lan_ips()]
     auth_port = args.authority_port or (args.port + 1)
     if not args.no_authority:
         start_authority(auth_port, args.authority_host)
         atexit.register(stop_authority)
+
     httpd = Server((args.host, args.port), Handler)
     print('=' * 56)
-    print('Iron Sea（钢铁怒海）· 联机网关已启动')
+    print('Iron Sea（钢铁怒海）· 联机网关已启动（静态页面 + 房间信令 + WebSocket 中继 + 权威战斗服务）')
     print('  本机访问:   http://127.0.0.1:%d/index.html' % args.port)
     for ip in lan_ips():
         print('  局域网访问: http://%s:%d/index.html' % (ip, args.port))
+    if PUBLIC_URL:
+        print('  公网访问:   %s/index.html' % PUBLIC_URL)
     if authority_status():
         print('  权威战斗服务: 端口 %d（战斗模拟运行在本机，房主浏览器不参与计算）' % AUTHORITY['port'])
         for ip in lan_ips():
             print('    权威战斗 WS: ws://%s:%d/ws' % (ip, AUTHORITY['port']))
     else:
         print('  权威战斗服务: 不可用 → 联机将回退到旧版房主浏览器权威模式（请检查 Node.js 与 npm install）')
-    print('  同一 Wi-Fi/局域网内的玩家用浏览器打开上面的局域网地址，即可在联机弹窗里看到房间列表，或输入房间码加入。')
-    print('  公网部署：请把 %d/tcp 设为网关，%s/tcp 设为权威战斗服务端口并放行防火墙/安全组。' % (args.port, AUTHORITY['port'] or auth_port))
+    print('  公网部署：请把 %d/tcp 与权威战斗服务端口 %s/tcp 一并放行（必要时设置 AUTHORITY_PUBLIC_URL）。' % (args.port, AUTHORITY['port'] or auth_port))
+    print('  局域网：同一 Wi-Fi 下的玩家打开上面地址，即可在联机弹窗看到房间列表 / 输入房间码加入。')
+    print('  公网联机：把本程序运行在有公网 IP 的云服务器上，或在家用 frp/ngrok/cloudflared 等把本端口')
+    print('            映射到公网，把公网地址发给好友打开即可；点对点直连失败会自动改走本服务器中继')
+    print('            （WebRTC 已自动下发公共 STUN：%d 个%s）。' % (
+        len(DEFAULT_STUN) if not args.no_stun else 0,
+        ('，TURN：%d 个' % len(args.turn)) if args.turn else ''))
     print('  按 Ctrl+C 停止服务')
     print('=' * 56, flush=True)
     try:

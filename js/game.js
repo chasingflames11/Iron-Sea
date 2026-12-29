@@ -1,17 +1,17 @@
 // 战斗场景：生成舰船、驾驶、武器操控（第一人称）、HUD（仪表盘/雷达图/舰体情况图）
 import * as THREE from '../lib/three.module.js';
-import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.0';
-import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=0.1.0';
-import { Warship } from './ship.js?v=0.1.0';
-import { Weapons } from './weapons.js?v=0.1.0';
-import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.0';
-import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.0';
-import { updateAutoFire } from './autofire.js?v=0.1.0';
-import { drawTopView } from './builder.js?v=0.1.0';
-import { IslandField } from './islands.js?v=0.1.0';
-import { AirSystem } from './air.js?v=0.1.0';
-import { NetHost, NetGuest } from './net.js?v=0.1.0';
-import { teamName, teamColor } from './teams.js?v=0.1.0';
+import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.1';
+import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
+import { Warship } from './ship.js?v=0.1.1';
+import { Weapons } from './weapons.js?v=0.1.1';
+import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.1';
+import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.1';
+import { updateAutoFire } from './autofire.js?v=0.1.1';
+import { drawTopView } from './builder.js?v=0.1.1';
+import { IslandField } from './islands.js?v=0.1.1';
+import { AirSystem } from './air.js?v=0.1.1';
+import { NetHost, NetGuest } from './net.js?v=0.1.1';
+import { teamName, teamColor } from './teams.js?v=0.1.1';
 
 const $ = id => document.getElementById(id);
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -31,6 +31,38 @@ function rayAabb(o, d, minx, miny, minz, maxx, maxy, maxz) {
     }
   }
   return tmin;
+}
+
+// 2D OBB（船体水平投影）碰撞检测：返回最小分离轴（从 A 指向 B）、穿透深度与接触点
+function shipObb(s) {
+  const cx = (s.minX + s.maxX) / 2, cz = (s.minZ + s.maxZ) / 2;
+  const c = Math.cos(s.heading), sn = Math.sin(s.heading);
+  return {
+    cx: s.x + cx * c + cz * sn, cz: s.z - cx * sn + cz * c,
+    hx: Math.max(0.5, (s.maxX - s.minX) / 2), hz: Math.max(0.5, (s.maxZ - s.minZ) / 2),
+    ax: c, az: -sn, bx: sn, bz: c,
+  };
+}
+function obbContact(A, B) {
+  const dx = B.cx - A.cx, dz = B.cz - A.cz;
+  const axes = [[A.ax, A.az], [A.bx, A.bz], [B.ax, B.az], [B.bx, B.bz]];
+  let best = null;
+  for (const [ux, uz] of axes) {
+    const ra = A.hx * Math.abs(A.ax * ux + A.az * uz) + A.hz * Math.abs(A.bx * ux + A.bz * uz);
+    const rb = B.hx * Math.abs(B.ax * ux + B.az * uz) + B.hz * Math.abs(B.bx * ux + B.bz * uz);
+    const d = dx * ux + dz * uz;
+    const overlap = ra + rb - Math.abs(d);
+    if (overlap <= 0) return null;
+    if (!best || overlap < best.depth) {
+      const sgn = d < 0 ? -1 : 1;
+      best = { nx: ux * sgn, nz: uz * sgn, depth: overlap, ra, rb };
+    }
+  }
+  if (!best) return null;
+  const pAx = A.cx + best.nx * best.ra, pAz = A.cz + best.nz * best.ra;
+  const pBx = B.cx - best.nx * best.rb, pBz = B.cz - best.nz * best.rb;
+  best.px = (pAx + pBx) * 0.5; best.pz = (pAz + pBz) * 0.5;
+  return best;
 }
 
 export class Battle {
@@ -107,7 +139,7 @@ export class Battle {
     else if (this.netMode === 'guest' && config.net?.session) this.netGuest = new NetGuest(this, config.net.session, this.selfIndex);
     if (this.netMode) {
       const hv = $('hud-version');
-      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.0 · 联机主机' : (config.net?.serverAuth ? 'v0.1.0 · 服务器权威' : 'v0.1.0 · 联机客机');
+      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.1 · 联机主机' : (config.net?.serverAuth ? 'v0.1.1 · 服务器权威' : 'v0.1.1 · 联机客机');
     }
   }
 
@@ -560,6 +592,82 @@ export class Battle {
     this.applyPilotInput(p, this.keys, !!this.fp, dt);
   }
 
+  // 船体碰撞：相互推挤防止穿模；高速撞击时按接触方块结构强度比拼决定双方损伤
+  resolveShipCollisions(dt) {
+    const ships = this.ships;
+    for (const s of ships) if (s._collisionCd > 0) s._collisionCd = Math.max(0, s._collisionCd - dt);
+    let touched = false;
+    for (let iter = 0; iter < 2; iter++) {
+      let any = false;
+      for (let i = 0; i < ships.length; i++) {
+        const A = ships[i];
+        if (!A.alive || A.status !== 'ok' || A.sinking) continue;
+        for (let j = i + 1; j < ships.length; j++) {
+          const B = ships[j];
+          if (!B.alive || B.status !== 'ok' || B.sinking) continue;
+          const ddx = B.x - A.x, ddz = B.z - A.z;
+          const maxR = (A.L + A.W + B.L + B.W) * 0.6;
+          if (ddx * ddx + ddz * ddz > maxR * maxR) continue;
+          const hit = obbContact(shipObb(A), shipObb(B));
+          if (!hit) continue;
+          any = true; touched = true;
+          const mA = Math.max(20, A.stats0.weight + A.extraCells * 1.025);
+          const mB = Math.max(20, B.stats0.weight + B.extraCells * 1.025);
+          // 位置分离：重的少让、轻的多让，保证不再重叠（防穿模）
+          const wa = mB / (mA + mB), wb = mA / (mA + mB);
+          A.x -= hit.nx * hit.depth * wa; A.z -= hit.nz * hit.depth * wa;
+          B.x += hit.nx * hit.depth * wb; B.z += hit.nz * hit.depth * wb;
+          // 撞击前的相对速度（沿法线接近为正）
+          const fAx = Math.cos(A.heading), fAz = -Math.sin(A.heading);
+          const fBx = Math.cos(B.heading), fBz = -Math.sin(B.heading);
+          const vAx = fAx * A.speed, vAz = fAz * A.speed;
+          const vBx = fBx * B.speed, vBz = fBz * B.speed;
+          const closing = (vAx - vBx) * hit.nx + (vAz - vBz) * hit.nz;
+          if (closing > 0) {
+            // 消去指向对方的法向速度分量（保留沿船壳切向的滑擦），避免持续“顶穿”
+            const vAn = vAx * hit.nx + vAz * hit.nz;
+            if (vAn > 0) {
+              const nx2 = vAx - vAn * hit.nx, nz2 = vAz - vAn * hit.nz;
+              A.speed = clamp(nx2 * fAx + nz2 * fAz, -Math.abs(A.speed), Math.abs(A.speed));
+            }
+            const vBn = vBx * hit.nx + vBz * hit.nz;
+            if (vBn < 0) {
+              const nx2 = vBx - vBn * hit.nx, nz2 = vBz - vBn * hit.nz;
+              B.speed = clamp(nx2 * fBx + nz2 * fBz, -Math.abs(B.speed), Math.abs(B.speed));
+            }
+          }
+          // 损伤只在首次检测且相对撞击速度足够大时结算；同队只碰撞不掉血
+          if (iter === 0 && closing > 2.2 && A.team !== B.team && A._collisionCd <= 0 && B._collisionCd <= 0) {
+            const cA = A.collisionContact(hit.px, hit.pz);
+            const cB = B.collisionContact(hit.px, hit.pz);
+            if (cA.blocks.length && cB.blocks.length) {
+              const mu = (mA * mB) / (mA + mB);
+              const impactV = Math.min(22, closing); // 撞击能量按抵近速度平方计，封顶避免高速一撞瞬毁
+              const energy = 0.018 * mu * impactV * impactV; // 撞击动能标度
+              const sA = cA.strength || 1, sB = cB.strength || 1;
+              // 结构强度比拼：对方越强自己损伤越大、自身越强损伤越小
+              const dmgA = energy * (sB / (sA + sB));
+              const dmgB = energy * (sA / (sA + sB));
+              A._collisionCd = 0.5; B._collisionCd = 0.5;
+              A.applyCollisionDamage(cA.blocks, dmgA, { killer: B });
+              B.applyCollisionDamage(cB.blocks, dmgB, { killer: A });
+              const wy = waveHeight(hit.px, hit.pz, this.time) + 0.8;
+              const ip = V3(hit.px, wy, hit.pz);
+              if (this.effects) {
+                this.effects.smoke(ip, 1.4 + Math.min(2.2, closing * 0.08), 0x555555, 1.0);
+                if (closing > 6) this.effects.explosion(ip, Math.min(1.1, 0.5 + closing * 0.03), { color: 0xffb040, water: false });
+              }
+              if (this.sfx) this.sfx.explosion(ip, Math.min(1.6, 0.6 + closing * 0.05));
+              this.shakeAt?.(ip, Math.min(0.5, 0.12 + closing * 0.02));
+            }
+          }
+        }
+      }
+      if (!any) break;
+    }
+    if (touched) { for (const s of ships) if (s.alive && s.status !== 'dead') s.syncWorld(this.time); }
+  }
+
   // ---------- 固定步长模拟 ----------
   fixedUpdate(dt) {
     this.time += dt;
@@ -581,6 +689,8 @@ export class Battle {
       s.step(dt);
       s.syncWorld(this.time);
     }
+    // 舰船之间的碰撞（防穿模 + 撞击损伤）
+    this.resolveShipCollisions(dt);
     // 弹药
     this.weapons.update(dt);
     // 舰载战斗机（起飞/任务/着舰/坠毁）
@@ -1457,7 +1567,13 @@ export class Battle {
       if (flood > 0.66) chips.push(['bad', '即将沉没']);
       else if (flood > 0.3) chips.push(['warn', '进水 ' + Math.round(flood * 100) + '%']);
       const tr = p.thrustRatio();
-      if (tr <= 0.01) chips.push(['bad', '失去动力']);
+      const aliveProps = p.blocks.filter(b => b.alive && b.type === 'propeller');
+      const dryProps = aliveProps.filter(b => b.wet === false);
+      if (dryProps.length) {
+        if (dryProps.length === aliveProps.length) chips.push(['bad', '螺旋桨出水 · 无动力']);
+        else chips.push(['warn', `螺旋桨出水 ${dryProps.length}/${aliveProps.length}`]);
+      }
+      if (tr <= 0.01) { if (!(dryProps.length && dryProps.length === aliveProps.length)) chips.push(['bad', '失去动力']); }
       else if (tr < 0.7) chips.push(['warn', '动力受损 ' + Math.round(tr * 100) + '%']);
       if (Math.abs(p.roll) > 0.45) chips.push(['bad', '船体倾斜']);
       if (p.pumpRate > 0) chips.push(['good', '排水泵工作']);
@@ -1491,7 +1607,8 @@ export class Battle {
       if (this.spectate) obj += ` · <span style="color:#ffd27a">观战：${this.spectate.name}</span>`;
       else if (!p.alive) obj += ' · <span style="color:#ff7b7b">已沉没</span>';
       d.objective.innerHTML = obj;
-      const ping = this.netGuest ? `延迟 ${Math.round(this.netGuest.rtt || 0)}ms` : (this.netHost ? '主机 · 权威同步' : '');
+      let ping = this.netGuest ? `延迟 ${Math.round(this.netGuest.rtt || 0)}ms` : (this.netHost ? '主机 · 权威同步' : '');
+      if (this.netGuest && this.netGuest.session && this.netGuest.session.kind === 'relay') ping += ' · 服务器中继';
       d.teamStatus.textContent = `${ping}`;
     } else {
       d.teamStatus.textContent = '';

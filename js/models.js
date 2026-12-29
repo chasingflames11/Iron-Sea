@@ -1,6 +1,6 @@
 // 方块 3D 模型构建（局部原点=方块中心；x=长度 前为+，y=高，z=宽）
 import * as THREE from '../lib/three.module.js';
-import { TT, blockSize } from './data.js?v=0.1.0';
+import { TT, blockSize } from './data.js?v=0.1.1';
 
 function mat(color, opts = {}) {
   // rough/metal 是本项目的简写参数，不能原样传给 THREE（它认的是 roughness/metalness）
@@ -328,8 +328,8 @@ export function buildBlock(type, params = {}) {
       const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.5, 12), hubM); hub.rotation.z = Math.PI / 2; prop.add(hub);
       const n = 4;
       for (let i = 0; i < n; i++) {
-        const bladeGeo = new THREE.BoxGeometry(0.05, dia, 0.24); // 沿 y 展开，长度 = 直径
-        bladeGeo.translate(0, dia / 2, 0);
+        const bladeGeo = new THREE.BoxGeometry(0.05, dia / 2, 0.24); // 沿 y 展开：桨叶半径 = 直径 / 2（与 propUnderwater 判定一致）
+        bladeGeo.translate(0, dia / 4, 0);
         const blade = new THREE.Mesh(bladeGeo, mat(0xc9843e, { metal: 0.6, rough: 0.4 }));
         blade.rotation.x = (i / n) * Math.PI * 2;
         blade.rotation.z = 0.35;

@@ -1,5 +1,5 @@
 // 船只数据：方块列表 -> 网格、吃水、浮力、重心、推进等
-import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir } from './data.js?v=0.1.0';
+import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.1';
 
 export function k(x, y, z) { return x + ',' + y + ',' + z; }
 
@@ -90,6 +90,16 @@ export function blockAmmoWeight(b) {
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+// 螺旋桨是否完全浸没在水下：桨毂中心到桨叶最高点（半径 = 桨叶直径 / 2）都不高于水面才算「在水下」。
+// 桨叶只要露出水面（哪怕只露出一点）就按出水处理：没有推力、也不参与转向（允许 0.05m 的浪涌容差）。
+export const PROP_WET_EPS = 0.05;
+export function propUnderwater(b, wl) {
+  const s = blockDims(b.type, b.dir || 0);
+  const dia = b.params?.blades ?? 1;
+  const cy = b.y + s[1] / 2;
+  return (cy + dia / 2) <= wl + PROP_WET_EPS;
+}
+
 // 方块 3D 浮力系数：推力/转向权重
 export function propWeights(b, st) {
   const s = blockDims(b.type, b.dir || 0);
@@ -102,9 +112,8 @@ export function propWeights(b, st) {
   const dirEff = dir === 2 ? 1 : (dir === 1 || dir === 3) ? 0.45 : 0.2;
   if (b.type === 'propeller') {
     const dia = b.params.blades ?? 1;
-    const subTop = clamp01((wl - (cy - dia / 2)) / Math.max(0.1, dia)); // 桨盘浸没比例
-    // 螺旋桨露出水面：完全露出（桨叶顶端高于水线）→ 推力/转向为 0；部分露出按浸没比例急剧衰减
-    const eff = subTop >= 0.999 ? 1 : (subTop <= 0.04 ? 0 : Math.pow((subTop - 0.04) / 0.96, 1.6));
+    // 螺旋桨必须完全浸没在水下才有动力：桨叶露出水面（装在水线以上或船壳外露处）→ 推力/转向为 0
+    const eff = propUnderwater(b, wl) ? 1 : 0;
     return { thrust: 320 * dia * dia * eff * dirEff * aftPos, turn: 120 * dia * dia * eff * dirEff * aftPos };
   }
   if (b.type === 'turbine') {
@@ -127,7 +136,7 @@ export function computeStats(sd) {
     com: { x: 0, y: 0, z: 0 }, center: { x: 0, y: 0, z: 0 }, buoy: { x: 0, z: 0, y: 0 },
     stability: 0, trimX: 0, trimZ: 0, bbox: { w: 0, h: 0, l: 0 }, propCount: 0,
     speed: 0, turn: 0, turnDeg: 0, thrust: 0, accel: 0, maxDraft: 0,
-    enginePower: 0, turbineCount: 0,
+    enginePower: 0, turbineCount: 0, reactorCount: 0, turbinePower: 0, reactorPower: 0,
   };
   if (!blocks.length) return st;
   let sx = 0, sy = 0, sz = 0, sw = 0, ammoW = 0, blockVol = 0;
@@ -146,7 +155,8 @@ export function computeStats(sd) {
     minY = Math.min(minY, b.y); maxY = Math.max(maxY, b.y + s[1]);
     minZ = Math.min(minZ, b.z); maxZ = Math.max(maxZ, b.z + s[2]);
     if (b.type === 'propeller') st.propCount++;
-    if (b.type === 'turbine') { st.turbineCount++; st.enginePower += (b.params.power ?? 250); }
+    if (b.type === 'turbine') { st.turbineCount++; const pw = (b.params.power ?? 250); st.turbinePower += pw; st.enginePower += pw; }
+    else if (b.type === 'reactor') { st.reactorCount++; const pw = reactorPowerMW(b.params); st.reactorPower += pw; st.enginePower += pw; }
   }
   st.ammoWeight = ammoW;
   st.com = { x: sx / sw, y: sy / sw, z: sz / sw };
@@ -295,15 +305,33 @@ export function computeStats(sd) {
   return st;
 }
 
-// 推进性能（用 propWeights 累加）
+// 动力系统上限：螺旋桨/涡轮机的总有效推力不能超过舰内动力系统的最大输出。
+// 辅助动力（无涡轮机时）只够低速航行；每 1 MW 涡轮功率最多转化为 7 单位推力。
+// 叠加再多螺旋桨也不能突破这个上限（只有提高涡轮总功率才能提高最高速度）。
+export const PROP_AUX_THRUST = 100;
+export const PROP_THRUST_PER_MW = 7;
+export const PROP_TURN_PER_THRUST = 0.375;
+export function powerThrustCap(enginePower) {
+  return PROP_AUX_THRUST + Math.max(0, enginePower || 0) * PROP_THRUST_PER_MW;
+}
+
+// 推进性能（用 propWeights 累加，再按动力系统总功率上限封顶）
 export function computePropulsion(sd, st) {
-  let thrust = 0, turnPower = 0, propThrust = 0;
+  let rawThrust = 0, rawTurn = 0, propThrust = 0, turbThrust = 0;
   for (const b of sd.blocks) {
     if (b.type !== 'propeller' && b.type !== 'turbine') continue;
     const w = propWeights(b, st);
-    thrust += w.thrust; turnPower += w.turn;
-    if (b.type === 'propeller') propThrust += w.thrust;
+    rawThrust += w.thrust; rawTurn += w.turn;
+    if (b.type === 'propeller') propThrust += w.thrust; else turbThrust += w.thrust;
   }
+  const powerCap = powerThrustCap(st.enginePower);
+  const turnCap = powerCap * PROP_TURN_PER_THRUST;
+  const thrust = Math.min(rawThrust, powerCap);
+  const turnPower = Math.min(rawTurn, turnCap);
+  st.rawThrust = rawThrust; st.rawTurn = rawTurn;
+  st.turbThrust = turbThrust;
+  st.powerCap = powerCap; st.turnCap = turnCap;
+  st.powerSaturated = rawThrust > powerCap + 0.5;
   st.thrust = thrust; st.propThrust = propThrust; st.turnPower = turnPower;
   const weight = Math.max(5, st.weight);
   const draftR = 0.55 + 0.65 * st.submergedFrac; // 吃水越深阻力越大
@@ -331,5 +359,6 @@ export function blockLabel(b) {
   if (b.type === 'radar') label += ` ${b.params.range ?? 900}m`;
   if (b.type === 'propeller') label += ` ${b.params.blades ?? 1}m`;
   if (b.type === 'turbine') label += ` ${b.params.power ?? 250}MW`;
+  if (b.type === 'reactor') label += ` ${b.params.output ?? 100}%·${Math.round(reactorPowerMW(b.params))}MW`;
   return label;
 }

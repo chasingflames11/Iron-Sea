@@ -1,6 +1,5 @@
 // 联机信令客户端：对接 server.py 的房间接口（房间列表 / 4 位房间码 / WebRTC 握手信令长轮询）
-// 默认对局数据由网关机器上的权威战斗服务（authority.mjs）模拟并通过 WebSocket 下发快照；
-// 旧版无权威服务时回退到 WebRTC 数据通道（房主浏览器权威）。
+// 对局数据走 WebRTC 数据通道（主机权威星型拓扑），服务器只负责撮合连接。
 export class Signal {
   constructor(base = '') {
     this.base = base;
@@ -27,13 +26,46 @@ export class Signal {
     catch (e) { return { ok: false, url, reason: '网络错误：' + (e && e.message ? e.message : '无法连接') }; }
     let j = null;
     try { j = await r.json(); } catch (e) { }
-    if (!r.ok) return { ok: false, url, reason: 'HTTP ' + r.status + (r.status === 404 ? '（该地址没有联机接口，可能不是 server.py 提供的页面）' : '') };
+    if (!r.ok) {
+      let extra = '';
+      if (r.status === 404) extra = '（该端口没有联机接口：多半是 python -m http.server / 编辑器预览等普通静态服务器占着，而不是 server.py；请关闭它，或改用 python server.py --port 8766 并打开打印的新地址）';
+      else if (r.status === 501) extra = '（该静态服务器不支持 POST 接口，请用 python server.py 启动）';
+      return { ok: false, url, reason: 'HTTP ' + r.status + extra };
+    }
     if (!j || !j.ok || j.app !== 'iron-sea-signal') return { ok: false, url, reason: '返回内容不是联机服务器（该地址可能被其它网页服务占用）' };
     const a = (j.authority && typeof j.authority === 'object') ? j.authority : null;
     return {
-      ok: true, url, app: j.app, version: j.version,
+      ok: true, url, app: j.app, version: j.version, public: j.public || '', lan: Array.isArray(j.lan) ? j.lan : [],
       authority: a ? { ok: !!a.ok, port: a.port || null, url: a.url || null } : null,
     };
+  }
+  // 拉取服务器下发的 ICE 配置（公网 STUN / 可选 TURN）与公网地址
+  async ice() {
+    try {
+      const j = await this._req('/api/ice');
+      if (j && j.ok) {
+        return {
+          ok: true,
+          iceServers: Array.isArray(j.iceServers) ? j.iceServers : [],
+          public: j.public || '',
+          lan: Array.isArray(j.lan) ? j.lan : [],
+        };
+      }
+    } catch (e) { }
+    return { ok: false, iceServers: [], public: '', lan: [] };
+  }
+  // 服务器中继 WebSocket 地址（http→ws / https→wss；base 为空表示与页面同源）
+  relayUrl(code, cid, role, target) {
+    let base = this.base;
+    if (!base) {
+      if (location.protocol === 'file:') return null;
+      base = location.origin;
+    }
+    if (!/^https?:/i.test(base)) return null;
+    const ws = base.replace(/^http/i, 'ws').replace(/\/+$/, '');
+    let u = `${ws}/ws/relay?code=${encodeURIComponent(code)}&cid=${encodeURIComponent(cid)}&role=${encodeURIComponent(role)}`;
+    if (role === 'host') u += `&target=${encodeURIComponent(target || '')}`;
+    return u;
   }
   async ping() {
     try { const p = await this.probe(); return !!p.ok; } catch (e) { return false; }

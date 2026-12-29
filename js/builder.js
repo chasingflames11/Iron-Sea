@@ -1,13 +1,56 @@
 // 船坞：方块搭建、实时性能预测、模板/模板参数、保存
 import * as THREE from '../lib/three.module.js';
-import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT } from './data.js?v=0.1.0';
-import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf } from './shipdata.js?v=0.1.0';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.0';
-import { createOcean, createSky } from './naval.js?v=0.1.0';
-import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.0';
+import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.1';
+import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST } from './shipdata.js?v=0.1.1';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.1';
+import { createOcean, createSky } from './naval.js?v=0.1.1';
+import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.1';
 
 const $ = id => document.getElementById(id);
 const hex = c => '#' + c.toString(16).padStart(6, '0');
+
+// ===== 规格选择 UI（导弹/防空武器：轻型/标准/重型）=====
+function specPickHtml(type, cur, idPrefix) {
+  if (!hasSpec(type)) return '';
+  cur = SPEC_LABELS[cur] ? cur : 'std';
+  let h = `<div class="pd-dir pd-spec"><div class="pd-dir-head"><span>规格</span><b id="${idPrefix}-spec-val">${SPEC_LABELS[cur]}</b></div><div class="pd-dir-btns pd-spec-btns">`;
+  for (const k of ['light', 'std', 'heavy']) h += `<button type="button" class="btn btn-sm dir-btn${k === cur ? ' active' : ''}" data-spec-pick="${k}">${SPEC_LABELS[k]}</button>`;
+  h += `</div><div class="pd-tip">轻型：弹药更轻、射速/弹速更高，但威力或拦截成功率较低；重型：弹药更重、威力或拦截成功率更高，但更笨重、更容易被拦截。</div></div>`;
+  return h;
+}
+function specInfoHtml(type, P, idPrefix) {
+  if (!hasSpec(type)) return '';
+  const sp = specOf(type, P) || {};
+  const pct = v => Math.round(v * 100) + '%';
+  let h = '';
+  if (sp.pk != null) h += `<div class="pd-row"><span>拦截成功率（对标准来袭弹）</span><b id="${idPrefix}-pk">${pct(interceptChance(type, P, 1))}</b></div>`;
+  if (type === 'vls' || type === 'sam') {
+    const vuln = sp.vuln ?? 1;
+    h += `<div class="pd-row"><span>突防率（对标准近防炮）</span><b id="${idPrefix}-pen">${pct(1 - interceptChance('ciws', { spec: 'std' }, vuln))}</b></div>`;
+    h += `<div class="pd-row"><span>被拦截系数</span><b id="${idPrefix}-vuln">×${vuln.toFixed(2)}</b></div>`;
+  }
+  return h;
+}
+function setSpecInfo(type, P, idPrefix) {
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  const sp = specOf(type, P);
+  if (!sp) return;
+  if (sp.pk != null) set(idPrefix + '-pk', Math.round(interceptChance(type, P, 1) * 100) + '%');
+  if (type === 'vls' || type === 'sam') {
+    const vuln = sp.vuln ?? 1;
+    set(idPrefix + '-pen', Math.round((1 - interceptChance('ciws', { spec: 'std' }, vuln)) * 100) + '%');
+    set(idPrefix + '-vuln', '×' + vuln.toFixed(2));
+  }
+}
+function reactorRowsHtml(P, idPrefix) {
+  return `<div class="pd-row"><span>推进功率（计入动力上限）</span><b id="${idPrefix}-rpow">${reactorPowerMW(P).toFixed(0)} MW</b></div>`
+    + `<div class="pd-row"><span>导弹加成（每座）</span><b id="${idPrefix}-rbonus">+${(3 * reactorOutputFactor(P)).toFixed(1)}% 速度 / 垂发射程</b></div>`;
+}
+function setReactorRows(P, idPrefix) {
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  set(idPrefix + '-rpow', reactorPowerMW(P).toFixed(0) + ' MW');
+  set(idPrefix + '-rbonus', `+${(3 * reactorOutputFactor(P)).toFixed(1)}% 速度 / 垂发射程`);
+}
 const Y_MIN = -14, Y_MAX = 24, XZ_LIM = 56;
 
 export class Builder {
@@ -790,10 +833,15 @@ export class Builder {
     if (t.cat === 'power') {
       if (isOrientable(type)) html += `<div class="pd-row"><span>朝向</span><b>安装时可选（装好后固定，朝船尾推进效率最高）</b></div>`;
       else html += `<div class="pd-row"><span>朝向</span><b>无方向限制</b></div>`;
+      if (type === 'reactor') html += reactorRowsHtml(p.params, 'pd');
+      if (type === 'turbine') html += `<div class="pd-row"><span>推进功率（计入动力上限）</span><b id="pd-tpow">${p.params.power ?? 250} MW</b></div>`;
     }
+    if (t.cat === 'weapon') html += specInfoHtml(type, p.params, 'pd');
+    if (hasSpec(type)) html += specPickHtml(type, p.params.spec || 'std', 'pd');
     if (isOrientable(type)) html += this._dirPickHtml(p.dir || 0);
     if (t.params) {
       for (const pr of t.params) {
+        if (pr.type === 'choice') continue;
         const v = p.params[pr.key] ?? pr.def;
         html += `<div class="pd-param"><label><span>${pr.label}</span><b id="pv-${pr.key}">${v}${pr.unit}</b></label><input type="range" data-key="${pr.key}" min="${pr.min}" max="${pr.max}" step="${pr.step || 1}" value="${v}"></div>`;
       }
@@ -833,7 +881,23 @@ export class Builder {
     }
     box.querySelectorAll('[data-ammo-set]').forEach(b => b.addEventListener('click', () => setAmmo(parseInt(b.dataset.ammoSet, 10))));
     box.querySelectorAll('[data-ammo-add]').forEach(b => b.addEventListener('click', () => setAmmo((p.ammo || 0) + parseInt(b.dataset.ammoAdd, 10))));
+    this._bindSpecPick(box, 'pd', (v) => {
+      p.params.spec = v;
+      this.ghostKey = null; this.refreshGhostModel();
+      this._refreshDetailValues();
+      this.updateGhost();
+    });
     this._bindDirPick(box, (d) => { this.pending.dir = d; this.ghostKey = null; this._ghostCol = null; this.refreshGhostModel(); this.updateGhost(); this._refreshDirUI(); this.updateHoverInfo(); });
+  }
+
+  _bindSpecPick(box, idPrefix, onPick) {
+    box.querySelectorAll('[data-spec-pick]').forEach(btn => btn.addEventListener('click', () => {
+      const v = btn.dataset.specPick;
+      box.querySelectorAll('[data-spec-pick]').forEach(b2 => b2.classList.toggle('active', b2 === btn));
+      const lab = document.getElementById(idPrefix + '-spec-val');
+      if (lab) lab.textContent = SPEC_LABELS[v] || '标准';
+      onPick(v);
+    }));
   }
 
   // 该方块是否有可由玩家设定的弹药（雷达等没有弹药）
@@ -845,6 +909,9 @@ export class Builder {
     const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
     set('pd-bw', `${w.toFixed(2)} t`);
     set('pd-str', `${Math.round(blockStrength(type, p.params))}`);
+    setSpecInfo(type, p.params, 'pd');
+    if (type === 'reactor') setReactorRows(p.params, 'pd');
+    if (type === 'turbine') set('pd-tpow', `${p.params.power ?? 250} MW`);
     if (t.cat === 'weapon') {
       set('pd-range', `${Math.round(rangeOf(type, p.params))} m`);
       set('pd-rate', `${fireRate(type, p.params)} 发/分`);
@@ -888,8 +955,13 @@ export class Builder {
     const f = blockFacing(type);
     if (isOrientable(type)) html += this._dirPickHtml(b.dir || 0);
     else html += `<div class="pd-row"><span>朝向</span><b>${f === 'front' ? '固定朝船首 (+X)' : f === 'back' ? '固定朝船尾 (-X)' : f === 'rotary' ? '可 360° 旋转' : '无方向限制'}</b></div>`;
+    if (hasSpec(type)) html += specInfoHtml(type, p, 'ed');
+    if (hasSpec(type)) html += specPickHtml(type, p.spec || 'std', 'ed');
+    if (type === 'reactor') html += reactorRowsHtml(p, 'ed');
+    if (type === 'turbine') html += `<div class="pd-row"><span>推进功率（计入动力上限）</span><b id="ed-tpow">${p.power ?? 250} MW</b></div>`;
     if (t.params) {
       for (const pr of t.params) {
+        if (pr.type === 'choice') continue;
         const v = p[pr.key] ?? pr.def;
         html += `<div class="pd-param"><label><span>${pr.label}</span><b id="ev-${pr.key}">${v}${pr.unit}</b></label><input type="range" data-key="${pr.key}" min="${pr.min}" max="${pr.max}" step="${pr.step || 1}" value="${v}"></div>`;
       }
@@ -910,6 +982,9 @@ export class Builder {
       set('ed-dmg', `${Math.round(damageOf(type, p))}`);
       if (blastOf(type, p) > 0) set('ed-blast', `${blastOf(type, p).toFixed(1)} m`);
       set('ed-unit', `${uw.toFixed(3)} t`); set('ed-aw', `${aw.toFixed(2)} t`); set('ed-tw', `${(w + aw).toFixed(2)} t`);
+      setSpecInfo(type, p, 'ed');
+      if (type === 'reactor') setReactorRows(p, 'ed');
+      if (type === 'turbine') set('ed-tpow', `${p.power ?? 250} MW`);
     };
     const applyAmmo = (v) => {
       v = Math.max(0, Math.min(999, Math.floor(Number.isFinite(v) ? v : 0)));
@@ -934,6 +1009,7 @@ export class Builder {
     ai.addEventListener('change', () => applyAmmo(parseFloat(ai.value)));
     box.querySelectorAll('[data-ammo-set]').forEach(btn => btn.addEventListener('click', () => applyAmmo(parseInt(btn.dataset.ammoSet, 10))));
     box.querySelectorAll('[data-ammo-add]').forEach(btn => btn.addEventListener('click', () => applyAmmo((b.ammo[type] || 0) + parseInt(btn.dataset.ammoAdd, 10))));
+    this._bindSpecPick(box, 'ed', (v) => { p.spec = v; this.removeModel(b.id); this.addModel(b); refresh(); this.afterChange(); });
     this._bindDirPick(box, (d) => this.rotateBlock(b, d));
     $('ed-done').addEventListener('click', () => this.closeBlockEditor());
   }
@@ -967,6 +1043,7 @@ export class Builder {
       <div class="stat-row" style="margin-top:8px"><span>总重量</span><b>${st.weight.toFixed(1)} t</b></div>
       <div class="stat-row"><span>其中弹药</span><b>${st.ammoWeight.toFixed(1)} t</b></div>
       <div class="stat-row"><span>推力 / 推进器</span><b>${st.thrust.toFixed(0)} ${st.propCount ? '(' + st.propCount + ' 桨)' : ''}</b></div>
+      <div class="stat-row"><span>动力上限（${st.reactorCount ? `涡轮 ${(st.turbinePower || 0).toFixed(0)} + 反应堆 ${(st.reactorPower || 0).toFixed(0)}` : '涡轮 ' + (st.enginePower || 0)} MW）</span><b class="${st.powerSaturated ? 'warn' : ''}">${st.thrust.toFixed(0)} / ${(st.powerCap || 0).toFixed(0)}${st.powerSaturated ? ' · 已饱和' : ''}</b></div>
       <div class="stat-row"><span>稳定性（重心-浮心）</span><b class="${stab < 35 ? 'bad' : stab < 60 ? 'warn' : 'good'}">${stab}%</b></div>
       <div class="stat-row"><span>干舷高度（水线到船顶）</span><b>${st.freeboard.toFixed(1)} m</b></div>
       <div class="stat-row"><span>空心浮力（船内封闭空气）</span><b>${st.airVolume ?? 0} m³</b></div>
@@ -980,10 +1057,13 @@ export class Builder {
     const w = [];
     if (st.sunk) w.push(['bad', '⚓ 浮力不足：这艘船会直接沉没！减轻重量，或用船底+船壳围出空心舱室（内部空气也提供浮力）']);
     else if (st.waterlineY > st.maxY - 1.3) w.push(['warn', '⚠ 甲板几乎贴到水面，稍微受损就可能进水沉没']);
-    if (st.thrust <= 1) w.push(['bad', '没有推进力：请安装螺旋桨（船尾）或涡轮机（水线下）']);
+    if (st.thrust <= 1) w.push(['bad', st.propCount > 0 && this.sd.blocks.some(b => b.type === 'propeller' && propWeights(b, st).thrust <= 0) ? '没有推进力：螺旋桨未完全浸没在水下（被水线淹没/在船壳外露处不出力），请装到水线以下；涡轮机也需浸没' : '没有推进力：请安装螺旋桨（船尾水下）或涡轮机（水线下）']);
     else {
       const propOk = st.thrust > 0;
+      const dryProps = st.propCount > 0 ? this.sd.blocks.filter(b => b.type === 'propeller' && propWeights(b, st).thrust <= 0).length : 0;
+      if (dryProps > 0) w.push(['warn', `有 ${dryProps} 个螺旋桨没有完全浸没在水下（桨叶露出水面），不会产生推力：请把它装到水线以下（吃水线以下且桨叶不露出水面）`]);
       if (st.propCount === 0 && st.turbineCount === 0) w.push(['bad', '没有动力方块']);
+      if (st.powerSaturated) w.push(['warn', `动力系统已达上限：推进器总需求 ${st.rawThrust.toFixed(0)} 超过上限 ${st.powerCap.toFixed(0)}（辅助 ${PROP_AUX_THRUST} + 动力总功率 ${(st.enginePower || 0).toFixed(0)} MW × ${PROP_THRUST_PER_MW}，其中涡轮 ${(st.turbinePower || 0).toFixed(0)} MW、反应堆 ${(st.reactorPower || 0).toFixed(0)} MW），再堆螺旋桨也不会提高最高速度；请增加涡轮机/反应堆功率或减少螺旋桨`]);
       const misDir = this.sd.blocks.filter(b => (b.type === 'propeller' || b.type === 'turbine') && (b.dir ?? 2) !== 2).length;
       if (misDir > 0) w.push(['warn', `有 ${misDir} 个螺旋桨/涡轮机未朝船尾，推进效率会明显下降（朝船尾最高）`]);
     }

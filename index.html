@@ -7,7 +7,7 @@
 <meta http-equiv="Pragma" content="no-cache">
 <title>Iron Sea · 钢铁怒海 · 3D 方块海战</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ctext y=%2226%22 font-size=%2226%22%3E%E2%9A%93%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/style.css?v=0.1.0">
+<link rel="stylesheet" href="css/style.css?v=0.1.1">
 </head>
 <body>
 <div id="app">
@@ -25,7 +25,7 @@
         <button class="btn btn-primary" id="btn-goto-builder"><span class="btn-ico">⚓</span> 进入船坞 · 建造战舰</button>
         <button class="btn" id="btn-goto-setup"><span class="btn-ico">⚔</span> 配置对战</button>
         <button class="btn btn-ghost" id="btn-quick-battle"><span class="btn-ico">⚡</span> 快速开战（1 艘敌方 AI）</button>
-        <button class="btn" id="btn-lan-battle"><span class="btn-ico">🛰</span> 局域网联机 · 多队房间</button>
+        <button class="btn" id="btn-lan-battle"><span class="btn-ico">🛰</span> 联机对战 · 多队房间</button>
       </div>
       <div class="menu-grid">
         <div class="card">
@@ -38,7 +38,7 @@
           <div id="menu-saves" class="saves-list"></div>
         </div>
       </div>
-      <div class="menu-foot">WASD 驾驶 · 数字键切换武器 · 鼠标瞄准射击 · 方块即装甲，每一块都能被打碎 · <span id="app-version">v0.1.0</span></div>
+      <div class="menu-foot">WASD 驾驶 · 数字键切换武器 · 鼠标瞄准射击 · 方块即装甲，每一块都能被打碎 · <span id="app-version">v0.1.1</span></div>
     </div>
   </section>
 
@@ -143,7 +143,7 @@
       <div id="hud-top">
         <div id="hud-objective" class="hud-chip">目标：击沉所有红方战舰</div>
         <div id="hud-team-status" class="hud-chip"></div>
-        <div id="hud-version" class="hud-chip hud-ver">v0.1.0 · 真实海战</div>
+        <div id="hud-version" class="hud-chip hud-ver">v0.1.1 · 真实海战</div>
       </div>
       <div id="hud-toast"></div>
       <div id="hud-alert"></div>
@@ -209,22 +209,30 @@
   <div id="lan-modal" class="overlay hidden">
     <div class="overlay-card lan-card">
       <div class="lan-head">
-        <h3>局域网联机 · 多队房间</h3>
+        <h3>联机对战 · 多队房间（局域网 / 公网）</h3>
         <label class="lan-nick-wrap">昵称 <input id="lan-nick" class="input input-sm lan-nick" maxlength="10" placeholder="指挥官" autocomplete="off"></label>
       </div>
 
       <!-- 入口：选船 / 房间列表 / 房间码加入 / 创建房间 -->
       <div id="lan-home">
-        <div class="lan-tip">在一台机器上部署联机网关：项目根目录先运行 <b>npm install</b>，再运行 <b>python server.py</b>。网关机器会自动启动权威战斗服务（默认 8766 端口），<b>全部战斗模拟都在网关机器上进行，与房主浏览器无关</b>。两种方式都可以联机：<br>
-          ① <b>用网关地址打开</b>：其他玩家用浏览器打开 server.py 打印的地址（如 <b>http://网关IP:8765</b>），自动发现房间列表，无需设置；<br>
-          ② <b>保留各自本地船坞存档</b>：每个人继续用自己原来打开游戏的方式（本地静态服务器 / 预览地址）打开页面，再在下方「联机服务器」填入网关地址（如 <b>192.168.31.131:8765</b>）并点「应用」。浏览器本地存档按“打开地址”隔离，这样不必更换地址就能直接选回原来的船坞存档；进入战斗时，房间里每个人选定的战舰（含船坞存档）会自动交给网关的权威服务并同步给所有玩家，对方不需要有你的存档文件。<br>
-          支持最多 8 人、2~6 支队伍（选边对抗或混战）。联机对局默认禁用全部自动进攻（舰炮/火箭/导弹/鱼雷/深弹/防空炮对海/舰载机自动任务均需手动操控），防御系统保持自动（近防炮拦截、防空导弹反导、防空炮对空）。</div>
+        <div class="lan-tip"><b>局域网 / 公网都能联机</b>：由一台设备运行 <b>python server.py</b> 当联机服务器（房主）。<br>
+          ① <b>同一 Wi-Fi</b>：其他玩家用浏览器打开 server.py 打印的地址（如 <b>http://局域网IP:8765</b>），自动看到房间列表，无需设置；<br>
+          ② <b>公网</b>：把 server.py 运行在有公网 IP 的云服务器上，或在家用 frp / ngrok / cloudflared 等把 8765 端口映射到公网，把公网地址（如 <b>https://您的域名</b> 或 <b>http://公网IP:8765</b>）发给好友打开即可；也可继续用各自原来的本地页面，只在上方「联机服务器」填这个公网地址；<br>
+          ③ <b>连接更稳</b>：优先点对点直连（自动下发公共 STUN 穿透 NAT）；直连超时或失败时自动改走房主服务器的 WebSocket 中继，无需另外配置 TURN；也可在下方「连接方式」选择始终中继。<br>
+          最多 8 人、2~6 支队伍。进入战斗后每个人的战舰（含船坞存档）会自动同步；联机对局默认禁用全部自动进攻（舰炮/火箭/导弹/鱼雷/深弹/防空炮对海/舰载机自动任务需手动操控），防御系统保持自动（近防炮拦截、防空导弹反导、防空炮对空）。</div>
         <div class="lan-server-row">
           <span class="lan-label-inline">联机服务器：</span>
-          <input id="lan-server-in" class="input input-sm lan-server-in" placeholder="留空 = 当前页面地址；本地页面联机时填网关地址，如 192.168.31.131:8765" autocomplete="off" spellcheck="false">
+          <input id="lan-server-in" class="input input-sm lan-server-in" placeholder="留空 = 当前页面地址；用自己的本地页面联机时填房主地址（局域网 IP:8765 或公网/穿透 https 地址）" autocomplete="off" spellcheck="false">
           <button class="btn btn-sm" id="lan-btn-server" title="保存并连接此联机服务器地址">应用</button>
         </div>
         <div id="lan-server-hint" class="lan-server-hint"></div>
+        <div class="lan-server-row lan-conn-row">
+          <span class="lan-label-inline">连接方式：</span>
+          <select id="lan-conn-mode" class="select lan-conn-select" title="自动模式优先点对点直连，超时或失败会自动改为经房主服务器中继（公网也能连上）">
+            <option value="auto">自动：优先点对点直连，失败自动切服务器中继（推荐）</option>
+            <option value="relay">始终经服务器中继（严格 NAT / 防火墙环境更稳）</option>
+          </select>
+        </div>
         <div id="lan-api-warn" class="lan-status bad hidden"></div>
         <div class="lan-ship">出战战舰（可选当前战舰或船坞任一存档）：
           <select id="lan-ship-select" class="select lan-ship-select"></select>
@@ -243,7 +251,7 @@
           </div>
           <div class="lan-box">
             <div class="lan-box-title">创建房间</div>
-            <div class="lan-box-tip">创建后获得 4 位房间码，其他玩家可在左侧房间列表一键加入，或输入房间码加入。进入房间后可选择队伍、更换战舰、准备开局。</div>
+            <div class="lan-box-tip">创建后获得 4 位房间码，其他玩家可在左侧房间列表一键加入，或输入房间码加入。进入房间后可选择队伍、更换战舰、准备开局；房主还可设置吨位档次要求（只允许总吨位在范围内的战舰参加）。</div>
             <button class="btn btn-primary lan-create-btn" id="lan-btn-host">🛠 创建房间（我当房主）</button>
           </div>
         </div>
@@ -252,7 +260,7 @@
       <!-- 房间大厅 -->
       <div id="lan-room" class="hidden">
         <div class="room-top">
-          <div class="room-code-box">房间码 <b id="room-code">----</b><button class="btn btn-sm btn-ghost" id="room-copy-code">复制</button></div>
+          <div class="room-code-box">房间码 <b id="room-code">----</b><button class="btn btn-sm btn-ghost" id="room-copy-code">复制</button><button class="btn btn-sm btn-ghost" id="room-copy-link" title="复制邀请链接：好友打开即自动加入本房间（需联机服务器可被对方访问）">复制邀请链接</button></div>
           <div class="room-meta"><span id="room-you"></span> · <span id="room-count"></span></div>
         </div>
         <div class="room-teams-row">
@@ -262,6 +270,26 @@
           <button class="btn btn-sm btn-ghost hidden" id="room-autobalance">自动分队</button>
           <span class="room-hint">点击玩家右侧的队伍按钮选边（房主可调整任意玩家队伍）</span>
         </div>
+        <div class="room-tonnage-row" id="room-tonnage-row">
+          <span class="lan-label-inline">吨位档次要求：</span>
+          <span id="room-tonnage-edit" class="room-tonnage-edit">
+            <select id="room-tonnage-preset" class="select lan-conn-select room-tonnage-preset" title="房主设置只允许总吨位（含弹药）在范围内的战舰加入和出战">
+              <option value="any">不限吨位（任何战舰可参加）</option>
+              <option value="light">轻型 · ≤ 500 t</option>
+              <option value="medium">中型 · 500 ~ 1500 t</option>
+              <option value="heavy">重型 · ≥ 1500 t</option>
+              <option value="custom">自定义范围…</option>
+            </select>
+            <span id="room-tonnage-custom" class="room-tonnage-custom hidden">
+              <input id="room-tonnage-min" class="input input-sm room-tonnage-in" type="number" min="0" max="200000" step="10" placeholder="下限 t" autocomplete="off"> ~
+              <input id="room-tonnage-max" class="input input-sm room-tonnage-in" type="number" min="0" max="200000" step="10" placeholder="上限 t" autocomplete="off"> t
+              <button type="button" class="btn btn-sm" id="room-tonnage-apply">应用</button>
+            </span>
+          </span>
+          <span id="room-tonnage-ro" class="room-tonnage-ro hidden"></span>
+          <span class="room-hint">只有总吨位在范围内的战舰才能加入房间和出战（房主自己的船也需符合）</span>
+        </div>
+        <div id="room-tonnage-note" class="room-tonnage-note"></div>
         <div id="room-players" class="room-players"></div>
         <div class="lan-ship">更换出战战舰（大厅内可随时换船，换船会自动取消准备）：
           <select id="room-ship-select" class="select lan-ship-select"></select>
@@ -283,6 +311,6 @@
   </div>
 
 </div>
-<script type="module" src="js/main.js?v=0.1.0"></script>
+<script type="module" src="js/main.js?v=0.1.1"></script>
 </body>
 </html>

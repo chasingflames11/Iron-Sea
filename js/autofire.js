@@ -5,9 +5,9 @@
 //  - 玩家可在武器栏单独关闭/开启任意一件武器的自动射击（关闭后只能手动操控射击）。
 // 近防炮本身始终自动拦截，但同样可以在武器栏关闭（关闭后不拦截、不耗弹）。
 import * as THREE from '../lib/three.module.js';
-import { TT, rangeOf, ROCKET_SPEED, TORPEDO_SPEED } from './data.js?v=0.1.0';
-import { clamp, angDiff } from './naval.js?v=0.1.0';
-import { aimRotaryAt, muzzleSpeedOf, predictAimPoint, launchMissile, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.0';
+import { TT, rangeOf, ROCKET_SPEED, TORPEDO_SPEED } from './data.js?v=0.1.1';
+import { clamp, angDiff } from './naval.js?v=0.1.1';
+import { aimRotaryAt, muzzleSpeedOf, predictAimPoint, launchMissile, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.1';
 
 const VISUAL_RANGE = 450; // 无雷达时的目视探测距离
 const AUTO_SKILL = 3;     // 玩家自动火控的等效技能等级：和同级别 AI 一样有瞄准误差，不会百发百中
@@ -47,7 +47,7 @@ export function updateAutoFire(game, ship, dt, manualId = null) {
   }
   const tv = target ? V3(target.velSX || 0, 0, target.velSZ || 0) : null;
   const boiler = 1 + 0.05 * countAlive(ship, 'boiler');
-  const reactor = 1 + 0.03 * countAlive(ship, 'reactor');
+  const reactor = ship.missileBoost ? ship.missileBoost() : 1;
 
   for (const b of ship.blocks) {
     if (!b.alive) continue;

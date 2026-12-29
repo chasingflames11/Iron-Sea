@@ -26,10 +26,10 @@ await sleep(1000);
 const res = await page.evaluate(async () => {
   window.alert = () => { };
   const app = window.__app;
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.0');
-  const { Battle } = await import('./js/game.js?v=0.1.0');
-  const { launchMissile } = await import('./js/weaponsys.js?v=0.1.0');
-  const { updateAutoFire, isAutoActive } = await import('./js/autofire.js?v=0.1.0');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
+  const { Battle } = await import('./js/game.js?v=0.1.1');
+  const { launchMissile } = await import('./js/weaponsys.js?v=0.1.1');
+  const { updateAutoFire, isAutoActive } = await import('./js/autofire.js?v=0.1.1');
 
   const makeShip = (name, extras) => {
     const sd = new ShipData();
@@ -126,11 +126,14 @@ const res = await page.evaluate(async () => {
     bt.ships[1].x = 90; bt.ships[1].syncWorld(0);
     const vls = bt.ships[1].blocks.find(x => x.type === 'vls');
     const launched = launchMissile(bt, bt.ships[1], vls, bt.ships[0], { cruiseAlt: 45 });
+    // v0.1.1 起拦截按规格成功率判定（非必中）：本项只验证“联机中近防炮自动防御规则仍生效”，固定随机数保证判定必成功
+    const MR_CIWS = Math.random; Math.random = () => 0.5;
     let steps = 0;
     for (; steps < 60 * 28; steps++) {
       bt.fixedUpdate(1 / 60);
       if (bt.stats.intercepted > 0 || bt.ships[0].lostCells > 0) break;
     }
+    Math.random = MR_CIWS;
     out.ciws = {
       launched, steps, intercepted: bt.stats.intercepted,
       lost: bt.ships[0].lostCells, status: bt.ships[0].status,
@@ -173,11 +176,13 @@ const res = await page.evaluate(async () => {
     bt.ships[1].x = 350; bt.ships[1].z = 0; bt.ships[1].heading = Math.PI; bt.ships[1].syncWorld(0);
     const vls = bt.ships[1].blocks.find(x => x.type === 'vls');
     const launched = launchMissile(bt, bt.ships[1], vls, bt.ships[0], { cruiseAlt: 45 });
+    const MR_SAM = Math.random; Math.random = () => 0.5; // 同上：固定随机数验证自动拦截规则本身
     let steps = 0;
     for (; steps < 60 * 40; steps++) {
       bt.fixedUpdate(1 / 60);
       if (bt.stats.intercepted > 0 || bt.ships[0].lostCells > 0) break;
     }
+    Math.random = MR_SAM;
     out.samDef = {
       launched, steps, intercepted: bt.stats.intercepted, samAmmo: sam.ammo,
       lost: bt.ships[0].lostCells, status: bt.ships[0].status,

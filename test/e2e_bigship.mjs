@@ -1,4 +1,4 @@
-// 大船（>5000 方块）联机连接测试（boat v0.1.0）
+// 大船（>5000 方块）联机连接测试（boat v0.1.1）
 // 背景：WebRTC 数据通道单条消息上限 262144 字节，超过会直接断开连接且不抛错，导致客机一直停在「正在交换战舰与房间信息」。
 // 修复：NetChannel 对超过 12KB 的消息自动分片（_p 头 + 二进制分片）并在接收端重组。
 // 用例：
@@ -81,8 +81,8 @@ async function selectSave(page, name) {
 }
 // 生成测试船：小船（浮力充足）与 5376 方块大船（56×16×6 实心木质，序列化后约 390KB，远超单条 WebRTC 消息 256KB 上限）
 const BUILD_SHIPS = async () => {
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.0');
-  const store = await import('./js/store.js?v=0.1.0');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
+  const store = await import('./js/store.js?v=0.1.1');
   const mkSmall = () => {
     const sd = new ShipData();
     const L = 10, W = 5;
@@ -133,7 +133,7 @@ try {
   // ===== A. NetChannel 分片单元测试 =====
   console.log('--- A. NetChannel 大消息分片 / 重组 ---');
   const unit = await H.evaluate(async () => {
-    const { createOfferPeer, acceptOfferPeer } = await import('./js/net.js?v=0.1.0');
+    const { createOfferPeer, acceptOfferPeer } = await import('./js/net.js?v=0.1.1');
     const a = await createOfferPeer();
     const b = await acceptOfferPeer(a.offerSdp);
     await a.pc.setRemoteDescription({ type: 'answer', sdp: b.answerSdp });
@@ -234,11 +234,12 @@ try {
   ok('房主战斗中加载了客机的 5376 方块大船', hBattle.role === 'host' && hBattle.blocks[0] === hs.small.blocks && hBattle.blocks[1] === 5376, JSON.stringify(hBattle));
   ok('客机战斗中加载了双方战舰（自己 5376 方块）', gBattle.role === 'guest' && gBattle.blocks[0] === hs.small.blocks && gBattle.blocks[1] === 5376 && gBattle.selfIdx === 1, JSON.stringify(gBattle));
   // 快照（含大船的存活位图/弹药/血量/装填数组，超过单条上限后经分片转发）正常到达客机
+  // 判据：客机 NetGuest 已同步并持续应用快照（至少两帧关键帧推进），而不是看 game.time（软件渲染下战斗为慢动作，时间推进很慢）
   const gFlow = await waitFor(G, () => {
     const b = window.__app.battle; if (!b || b.ended) return false;
-    const s = b.ships[1];
-    return !!(b.time > 0.6 && typeof s.x === 'number' && typeof s.z === 'number' && s.blocks.length === 5376);
-  }, 40000, 200);
+    const ng = b.netGuest, s = b.ships[1], kf = ng && ng.kf && ng.kf[1];
+    return !!(ng && ng._synced && kf && kf.cur && kf.prev && kf.cur.t > kf.prev.t && typeof s.x === 'number' && typeof s.z === 'number' && s.blocks.length === 5376);
+  }, 90000, 200);
   const gSnap = await G.evaluate(() => { const b = window.__app.battle; const s = b.ships[1]; const h = b.ships[0]; return { time: +b.time.toFixed(2), x: +s.x.toFixed(2), hx: +h.x.toFixed(2), alive: s.alive }; });
   ok('客机持续收到包含大船的快照（分片快照正常应用，物理推进）', gFlow, JSON.stringify(gSnap));
 
@@ -247,7 +248,7 @@ try {
   await H.evaluate(() => { try { window.__app.leaveRoom(); } catch (e) { } });
   await G.evaluate(() => { try { window.__app.leaveRoom(); } catch (e) { } });
   await sleep(500);
-  await H.reload({ waitUntil: 'load' }); await G.reload({ waitUntil: 'load' });
+  await H.reload({ waitUntil: 'load', timeout: 180000 }); await G.reload({ waitUntil: 'load', timeout: 180000 });
   await sleep(1000); await H.evaluate(() => { window.alert = () => { }; }); await G.evaluate(() => { window.alert = () => { }; });
   await H.evaluate(BUILD_SHIPS); await G.evaluate(BUILD_SHIPS);
   await openLan(H); await openLan(G);
@@ -278,8 +279,9 @@ try {
   ok('房主本地也加载了自己的大船', hBattle2.blocks[0] === 5376 && hBattle2.blocks[1] === hs.small.blocks, JSON.stringify(hBattle2));
   const gFlow2 = await waitFor(G, () => {
     const b = window.__app.battle; if (!b || b.ended) return false;
-    return !!(b.time > 0.6 && typeof b.ships[0].x === 'number' && b.ships[0].blocks.length === 5376);
-  }, 40000, 200);
+    const ng = b.netGuest, kf = ng && ng.kf && ng.kf[0];
+    return !!(ng && ng._synced && kf && kf.cur && kf.prev && kf.cur.t > kf.prev.t && typeof b.ships[0].x === 'number' && b.ships[0].blocks.length === 5376);
+  }, 90000, 200);
   if (!gFlow2) console.log('DEBUG C:', JSON.stringify(await G.evaluate(() => { const b = window.__app.battle; return { ended: b && b.ended, time: b && b.time, ships: b && b.ships.map(s => ({ x: s.x, alive: s.alive, n: s.blocks && s.blocks.length })) }; })), JSON.stringify(await H.evaluate(() => { const b = window.__app.battle; return { ended: b && b.ended, time: b && b.time, ships: b && b.ships.map(s => ({ x: s.x, alive: s.alive, n: s.blocks && s.blocks.length })) }; })));
   ok('客机持续收到包含房主大船的快照', gFlow2, '');
 

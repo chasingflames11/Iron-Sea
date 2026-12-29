@@ -1,16 +1,17 @@
 // 应用入口：屏幕切换、菜单、对战配置、存档、结果结算
-import { Sfx } from './naval.js?v=0.1.0';
-import { Builder } from './builder.js?v=0.1.0';
-import { Battle } from './game.js?v=0.1.0';
-import { fullStats, ShipData } from './shipdata.js?v=0.1.0';
-import { makeTemplate, makeShip, autoDesignShip, DESIGN_ARCHETYPES, PLAYER_TEMPLATES, AI_NAMES, TIERS } from './designs.js?v=0.1.0';
-import * as store from './store.js?v=0.1.0';
-import { createOfferPeer, acceptOfferPeer, WsSession } from './net.js?v=0.1.0';
-import { Signal } from './signal.js?v=0.1.0';
-import { MIN_TEAMS, MAX_TEAMS, MAX_PLAYERS, teamInfo, teamName, teamColor } from './teams.js?v=0.1.0';
+import { Sfx } from './naval.js?v=0.1.1';
+import { Builder } from './builder.js?v=0.1.1';
+import { Battle } from './game.js?v=0.1.1';
+import { fullStats, ShipData } from './shipdata.js?v=0.1.1';
+import { makeTemplate, makeShip, autoDesignShip, DESIGN_ARCHETYPES, PLAYER_TEMPLATES, AI_NAMES, TIERS } from './designs.js?v=0.1.1';
+import * as store from './store.js?v=0.1.1';
+import { createOfferPeer, acceptOfferPeer, RelayChannel, WsSession, DEFAULT_ICE_SERVERS } from './net.js?v=0.1.1';
+import { Signal } from './signal.js?v=0.1.1';
+import { MIN_TEAMS, MAX_TEAMS, MAX_PLAYERS, teamInfo, teamName, teamColor } from './teams.js?v=0.1.1';
 
 const $ = id => document.getElementById(id);
 const lanServerExample = () => '192.168.x.x:8765';
+const RELAY_WAIT_MS = 4000; // 点对点直连等待上限（毫秒），超时自动切换服务器中继
 
 const app = {
   sfx: new Sfx(),
@@ -29,7 +30,7 @@ const app = {
 
   init() {
     // 构建版本标识：任何界面底部都能看到，便于确认浏览器加载的是最新脚本
-    this.version = 'v0.1.0';
+    this.version = 'v0.1.1';
     if (!document.getElementById('build-tag')) {
       const tag = document.createElement('div');
       tag.id = 'build-tag'; tag.textContent = `Iron Sea · 钢铁怒海 ${this.version} · 真实海战`;
@@ -52,12 +53,22 @@ const app = {
     this.bindPauseMenu();
     this.bindSetup();
     this.bindResult();
+    // 邀请链接参数：?room=ABCD（打开联机弹窗并自动加入房间）；?srv=服务器地址（可选，用自己的本地页面联机时用）
+    this._autoRoom = '';
+    try {
+      const qp = new URLSearchParams(location.search);
+      const srvQ = qp.get('srv');
+      if (srvQ) { const nb = this.lanNormServer(srvQ); if (nb) { try { localStorage.setItem('boat-lan-server', nb); } catch (e) { } } }
+      const rm = String(qp.get('room') || '').trim().toUpperCase();
+      if (/^[A-Z0-9]{4}$/.test(rm)) this._autoRoom = rm;
+    } catch (e) { }
     this.lanApi = new Signal(this.lanServerSaved());
     try { this.lanNick = localStorage.getItem('boat-lan-nick') || ''; } catch (e) { this.lanNick = ''; }
     if (!this.lanNick) this.lanNick = '指挥官' + Math.floor(100 + Math.random() * 900);
     this.bindLan();
     this.updateMenu();
     this.showScreen('menu');
+    if (this._autoRoom) this.openLan();
     window.addEventListener('beforeunload', () => {
       const room = this.room;
       if (room) { try { this.lanApi.leaveRoom(room.code, room.myId); } catch (e) { } }
@@ -336,7 +347,46 @@ const app = {
 
   // ---------- 局域网联机（房间列表 / 4 位房间码 + 显式房间大厅 + 多队 WebRTC 星型联机） ----------
   lanFresh() {
-    return { open: false, homeTimer: null, apiOk: false, cid: null, sd: null, shipKey: 'current' };
+    return { open: false, homeTimer: null, apiOk: false, cid: null, sd: null, shipKey: 'current', _autoRoom: '' };
+  },
+  // ===== 公网联机：连接方式（自动优先直连 / 始终经服务器中继）、STUN/TURN、邀请链接 =====
+  lanSavedConnMode() {
+    try { return localStorage.getItem('boat-lan-conn') === 'relay' ? 'relay' : 'auto'; } catch (e) { return 'auto'; }
+  },
+  lanConnMode() {
+    const el = $('lan-conn-mode');
+    if (el && (el.value === 'relay' || el.value === 'auto')) return el.value;
+    return this.lanSavedConnMode();
+  },
+  lanSetConnMode(v) {
+    v = v === 'relay' ? 'relay' : 'auto';
+    const el = $('lan-conn-mode'); if (el) el.value = v;
+    try { localStorage.setItem('boat-lan-conn', v); } catch (e) { }
+  },
+  iceServers() { return (this.lanIce && this.lanIce.length) ? this.lanIce : DEFAULT_ICE_SERVERS; },
+  async lanLoadIce() {
+    const api = this.lanApi; if (!api) return;
+    try {
+      const r = await api.ice();
+      if (api !== this.lanApi) return;
+      if (r && r.ok) {
+        if (Array.isArray(r.iceServers) && r.iceServers.length) this.lanIce = r.iceServers;
+        if (r.public) this.lanPublic = String(r.public).replace(/\/+$/, '');
+        if (Array.isArray(r.lan) && r.lan.length) this.lanUrls = r.lan;
+      }
+    } catch (e) { }
+  },
+  // 生成好友可打开的邀请地址（优先服务器 --public-url 指定的公网地址，其次非本机页面来源 / 服务器下发的局域网地址）
+  inviteBase() {
+    const cands = [this.lanPublic, (this.lanApi && this.lanApi.base) || '', location.protocol === 'file:' ? '' : location.origin].concat(this.lanUrls || []);
+    for (const c of cands) {
+      if (!c) continue;
+      const b = String(c).replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(b)) continue;
+      if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(b)) continue;
+      return b;
+    }
+    return '';
   },
   // ===== 联机服务器地址（页面来源与信令服务器分离）=====
   // 浏览器本地存档（船坞）按“页面地址（协议+主机+端口）”隔离。允许玩家用自己原来的本地地址打开页面，
@@ -379,6 +429,8 @@ const app = {
     try {
       const u = new URL(s);
       if (!/^https?:$/.test(u.protocol)) return null;
+      // 只给 http 省略端口的情况补 server.py 默认端口 8765；https 域名/内网穿透地址默认 443，不能强加端口
+      if (u.protocol === 'http:' && !u.port) u.port = '8765';
       return u.origin;
     } catch (e) { return null; }
   },
@@ -407,7 +459,9 @@ const app = {
     if (!this.lanApi || this.lanApi.base !== base) {
       try { if (this.lanApi) this.lanApi.stopPoll(); } catch (e) { }
       this.lanApi = new Signal(base);
+      this.lanIce = null; this.lanPublic = ''; this.lanUrls = [];
       l.apiOk = false;
+      this.lanLoadIce();
     }
     this.lanUpdateServerHint();
     if (show) this.lanStatus(base ? `正在连接联机服务器 ${base} …` : '正在连接当前页面地址的联机服务器…', '');
@@ -513,12 +567,14 @@ const app = {
         if (hp) {
           hp.sd = sd.clone(); hp.ship = sum;
           this.broadcastRoom(room); this.renderRoom(); this.afterRoomChange(room);
+          if (!this.shipInTonnage(sum, room.tonnage)) this.roomStatus(`你选择的战舰「${sum.name}」总吨位 ${sum.weight} t 不符合本房间吨位要求（${this.tonnageLabel(room.tonnage)}），无法开始战斗；请更换战舰或调整要求`, 'warn');
         }
       } else {
         room.mySd = sd.clone();
         const gp = room.players.find(p => p.id === room.myId);
         if (gp) { gp.ship = sum; gp.ready = false; }
         if (room.session && room.session.open) room.session.send({ t: 'ship', sd: this.serializeSd(sd) });
+        if (!this.shipInTonnage(sum, room.tonnage)) this.roomStatus(`你选择的战舰「${sum.name}」总吨位 ${sum.weight} t 不符合本房间吨位要求（${this.tonnageLabel(room.tonnage)}），无法准备/出战；请更换战舰或让房主调整要求`, 'warn');
         this.renderRoom();
       }
     }
@@ -568,6 +624,56 @@ const app = {
     return { name: (sd.meta && sd.meta.name) || '我的战舰', count: sd.blocks.length, weight: Math.round(st.weight), sunk: !!st.sunk, ok: !st.sunk };
   },
 
+  // ===== 联机房间吨位档次要求（房主设置；只允许总吨位在范围内的战舰加入和出战）=====
+  tonnageNorm(t) {
+    const mn = Math.max(0, Math.min(200000, Math.round(Number(t && t.min) || 0)));
+    const mx = Math.max(0, Math.min(200000, Math.round(Number(t && t.max) || 0)));
+    return { min: mn, max: mx };
+  },
+  tonnageLabel(t) {
+    const { min, max } = this.tonnageNorm(t);
+    if (min > 0 && max > 0) return `${min} ~ ${max} t`;
+    if (min > 0) return `≥ ${min} t`;
+    if (max > 0) return `≤ ${max} t`;
+    return '不限';
+  },
+  shipInTonnage(ship, t) {
+    const { min, max } = this.tonnageNorm(t);
+    const w = ship && typeof ship.weight === 'number' ? ship.weight : 0;
+    if (min > 0 && w < min) return false;
+    if (max > 0 && w > max) return false;
+    return true;
+  },
+  tonnagePresetOf(t) {
+    const { min, max } = this.tonnageNorm(t);
+    if (!min && !max) return 'any';
+    if (!min && max === 500) return 'light';
+    if (min === 500 && max === 1500) return 'medium';
+    if (min === 1500 && !max) return 'heavy';
+    return 'custom';
+  },
+  hostSetTonnage(room, min, max) {
+    if (!room || room.role !== 'host' || room.phase !== 'lobby') return;
+    const tn = this.tonnageNorm({ min, max });
+    if (tn.min > 0 && tn.max > 0 && tn.min > tn.max) {
+      this.roomStatus('吨位范围无效：下限不能大于上限（例如下限 500、上限 1500）', 'bad');
+      this.renderRoom();
+      return;
+    }
+    const prev = this.tonnageNorm(room.tonnage);
+    if (prev.min === tn.min && prev.max === tn.max) { this.renderRoom(); return; }
+    room.tonnage = tn;
+    // 要求变了：客机需要重新确认准备（避免沿用旧要求下的准备状态）
+    for (const p of room.players) if (!p.host) p.ready = false;
+    this.broadcastRoom(room);
+    this.afterRoomChange(room);
+    const label = this.tonnageLabel(tn);
+    if (!tn.min && !tn.max) { this.roomStatus('已取消吨位要求：任何战舰都可以加入和出战', 'good'); return; }
+    const bad = room.players.filter(p => !this.shipInTonnage(p.ship, tn));
+    if (bad.length) this.roomStatus(`吨位要求已设为 ${label}：${bad.map(p => `${p.name}（${p.ship ? p.ship.weight : '?'} t）`).join('、')} 不符合，需更换战舰后才能准备/开始`, 'warn');
+    else this.roomStatus(`吨位要求已设为 ${label}：只有总吨位在范围内的战舰才能加入房间和出战`, 'good');
+  },
+
   // ===== 联机弹窗：首页（昵称 / 战舰 / 房间列表 / 房间码） =====
   openLan() {
     this.leaveRoom();
@@ -576,20 +682,24 @@ const app = {
     this.lanTeardown();
     this.lan = this.lanFresh();
     this.lan.open = true;
+    const autoRoom = this._autoRoom || ''; this._autoRoom = '';
+    if (autoRoom) this.lan._autoRoom = autoRoom;
     $('lan-modal').classList.remove('hidden');
     this.lanPane('home');
     $('lan-nick').value = this.lanNick || '';
     $('lan-code-in').value = '';
     $('lan-api-warn').classList.add('hidden');
-    $('lan-room-list').innerHTML = '<div class="empty-tip">正在搜索局域网房间…</div>';
+    $('lan-room-list').innerHTML = '<div class="empty-tip">正在搜索房间（局域网 / 公网）…</div>';
+    const cm = $('lan-conn-mode'); if (cm) cm.value = this.lanSavedConnMode();
     const srv = $('lan-server-in');
     if (srv) {
       srv.value = this.lanServerSaved();
       srv.placeholder = location.protocol === 'file:'
-        ? '填房主 server.py 地址，如 192.168.31.131:8765'
-        : '留空 = 当前页面地址；本地页面联机时填房主地址，如 192.168.31.131:8765';
+        ? '填房主 server.py 地址，如 192.168.31.131:8765 或公网 https://xxx.example.com'
+        : '留空 = 当前页面地址；本地页面联机时填房主地址（局域网 IP:8765 或公网/穿透 https 地址）';
     }
     this.lanUpdateServerHint();
+    this.lanLoadIce();
     this.lanPopulateShips();
     this.lanStatus('正在连接联机服务器…', '');
     this.lanHomeRefresh(true);
@@ -617,19 +727,28 @@ const app = {
     if (!this.lan || this.lan !== l) return;
     const ok = !!pr.ok;
     l.apiOk = ok; l.probe = pr;
+    if (ok) {
+      if (pr.public) this.lanPublic = String(pr.public).replace(/\/+$/, '');
+      if (Array.isArray(pr.lan) && pr.lan.length) this.lanUrls = pr.lan;
+    }
     this.lanUpdateServerHint();
     $('lan-api-warn').classList.toggle('hidden', ok);
     for (const id of ['lan-btn-host', 'lan-btn-join', 'lan-btn-refresh']) { const b = $(id); if (b) b.disabled = !ok; }
     if (ok) {
       if (first) this.lanStatus('已连接联机服务器：可创建房间，或在右侧列表 / 输入房间码加入', 'good');
       await this.lanRefreshRooms();
+      // 邀请链接（?room=CODE）：连上服务器后自动加入该房间
+      if (this.lan === l && !this.room && l._autoRoom) {
+        const code = l._autoRoom; l._autoRoom = '';
+        this.lanJoinRoom(code);
+      }
     } else {
       const page = location.protocol === 'file:' ? 'file://（直接双击打开的 index.html）' : location.origin;
       const pingPage = pr.url.replace(/\/api\/ping.*$/, '/api/ping');
       $('lan-room-list').innerHTML = `<div class="empty-tip">未检测到联机服务器（当前页面来自 <b>${this.esc(page)}</b>，请求 ${this.esc(pr.url)} 失败：${this.esc(pr.reason)}）。</div>`;
       $('lan-api-warn').innerHTML = `未连接到联机服务器：当前页面来自 <b>${this.esc(page)}</b>，${this.esc(pr.url)} 无法访问（${this.esc(pr.reason)}）。请检查：<br>
-        ① 房主电脑上已运行 <b>python server.py</b>，且命令行窗口没有关闭；<br>
-        ② 若你用的是自己电脑上原来的本地页面 / 预览地址（或 file:// 打开），请在上方「联机服务器」填入房主启动时打印的地址（如 <b>${this.esc(lanServerExample())}</b>）并点「应用」；用服务器地址打开页面的玩家无需填写；<br>
+        ① 运行游戏的电脑上已在 boat 文件夹执行 <b>python server.py</b>（必须用它；不要用 <b>python -m http.server</b>、编辑器预览等普通静态服务器代替），且命令行窗口没有关闭；若页面能打开但提示 <b>HTTP 404</b>，说明该端口是别的静态服务器占用了：请关掉它，或改用 <b>python server.py --port 8766</b> 并以打印的新地址（如 http://127.0.0.1:8766/index.html）打开；<br>
+        ② 若你用的是自己电脑上原来的本地页面 / 预览地址（或 file:// 打开），请在上方「联机服务器」填入房主启动时打印的地址（如 <b>${this.esc(lanServerExample())}</b>，不写端口默认 8765）并点「应用」；用服务器地址打开页面的玩家无需填写；<br>
         ③ 其它设备打不开时，在客户端浏览器直接访问 <b>${this.esc(pingPage)}</b> 应显示 {"ok": true, ...}；否则确认是否同一 Wi-Fi，以及 Windows 防火墙是否放行 Python（8765 端口）。<br>
         服务器启动后此处会自动重连。`;
       if (first) this.lanStatus('未连接到联机服务器：请确认已运行 python server.py，或在上方填写房主的服务器地址后点「应用」', 'bad');
@@ -658,11 +777,13 @@ const app = {
   makeRoom(role, code, cid, nick, hostCid) {
     return {
       role, code, myId: cid, nick, hostCid: hostCid || cid,
-      teamCount: 2, players: [], phase: 'lobby', round: 0, starting: false,
+      teamCount: 2, tonnage: { min: 0, max: 0 }, players: [], phase: 'lobby', round: 0, starting: false,
       peers: new Map(), session: null, hostPc: null, hostName: '',
       hostConnecting: false, _helloSent: false, _startingRound: 0,
       mySd: null, sdMap: new Map(), pendingGo: null,
       goneMsg: '', closed: false,
+      connMode: this.lanConnMode(), relayStarted: false, connectTimer: null,
+      candQ: [], _candOut: [], _candT: 0,
     };
   },
   hostPlayerEntry(room, sd) {
@@ -699,8 +820,11 @@ const app = {
     this.lanStartPoll(room, res.seq || 0);
     this.lanPane('room');
     this.renderRoom();
-    this.roomStatus(`房间已创建：把房间码 ${res.code} 告诉其他玩家，或让他们在房间列表里点击加入`, 'good');
-    this.lanStatus(`已在房间 ${res.code} 中（房间大厅）：同局域网的玩家打开本页即可在房间列表看到它`, 'good');
+    const ib = this.inviteBase();
+    this.roomStatus(ib
+      ? `房间已创建：把房间码 ${res.code} 告诉好友，或发送邀请链接 ${ib}/index.html?room=${res.code}（打开即自动加入）`
+      : `房间已创建：把房间码 ${res.code} 告诉其他玩家，或让他们在房间列表里点击加入`, 'good');
+    this.lanStatus(`已在房间 ${res.code} 中（房间大厅）：同一 Wi-Fi 或同一联机服务器的玩家打开本页即可在房间列表看到它（公网直连失败会自动走服务器中继）`, 'good');
     this.sfx.click();
   },
 
@@ -729,7 +853,13 @@ const app = {
     this.lanStartPoll(room, res.seq || 0);
     this.lanPane('room');
     this.renderRoom();
-    this.roomStatus('已加入房间：正在等待房主建立点对点连接…', 'warn');
+    if (room.connMode === 'relay') {
+      this.roomStatus('已加入房间：正在通过服务器中继连接房主…', 'warn');
+      try { this.lanApi.signal(room.code, room.myId, room.hostCid, { kind: 'relay_req' }).catch(() => { }); } catch (e) { }
+      this.guestStartRelay(room);
+    } else {
+      this.roomStatus('已加入房间：正在等待房主建立点对点连接…', 'warn');
+    }
     this.lanStatus(`已加入房间 ${res.code}（房间大厅）`, 'good');
     this.sfx.click();
   },
@@ -769,7 +899,7 @@ const app = {
     if (room !== this.room) return;
     if (this.battle && room.phase === 'battle') {
       // 对局中：服务器权威模式下，房主退出只是大厅关闭，当前对局由权威服务器继续打完；
-      // 旧版 WebRTC 房主权威模式保持原行为：房主退出 → 客机判定获胜并结束房间
+      // WebRTC 兼容模式保持原行为：房主退出 → 客机判定获胜并结束房间
       if (room.role === 'guest') {
         if (this.battle.config?.net?.authority) this.markLobbyLost(room, '房主已断开连接，房间大厅已关闭；当前对局由权威服务器继续，结束后请返回主菜单。');
         else this.hostGoneDuringBattle(room, '房主已断开连接，房间已结束；请返回主菜单。');
@@ -794,7 +924,82 @@ const app = {
     }
   },
 
-  // ===== 房主：接受新玩家，为每位客机生成 WebRTC Offer =====
+  // ===== 房主：接受新玩家，优先 WebRTC 直连（STUN 穿透），失败/超时自动切换服务器中继 =====
+  attachHostSession(room, peer, session) {
+    peer.session = session;
+    const markOpen = () => {
+      if (room !== this.room || room.peers.get(peer.cid) !== peer || peer.gone) return;
+      peer.connected = true;
+      clearTimeout(peer.connectTimer); peer.connectTimer = null;
+      clearTimeout(peer.hsTimer);
+      peer.hsTimer = setTimeout(() => {
+        if (room !== this.room || room.peers.get(peer.cid) !== peer || peer.playerId || peer.gone) return;
+        this.rejectPeer(room, peer, '长时间未收到你的战舰数据，请重新加入房间');
+      }, 20000);
+    };
+    session.onopen = markOpen;
+    if (session.open) markOpen();
+    session.onmessage = (m) => this.roomHostMsg(room, peer, m);
+    session.onclose = () => this.roomHostPeerGone(room, peer);
+  },
+  // 丢弃旧会话（先解绑回调，避免关闭时误触发 peer 离开）
+  discardSession(session) {
+    if (!session) return;
+    try { session.onopen = null; session.onmessage = null; session.onclose = null; } catch (e) { }
+    try { session.close(0); } catch (e) { }
+  },
+  discardPeerPc(peer) {
+    if (!peer) return;
+    clearTimeout(peer._candT); peer._candT = 0; peer._candOut = []; peer.candQ = [];
+    const pc = peer.pc; peer.pc = null;
+    if (!pc) return;
+    try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; pc.ondatachannel = null; } catch (e) { }
+    try { pc.close(); } catch (e) { }
+  },
+  // 切换（或直接建立）到服务器 WebSocket 中继
+  hostStartRelay(room, peer) {
+    if (room !== this.room || !peer || peer.gone || room.peers.get(peer.cid) !== peer) return;
+    if (peer.relayStarted) return;
+    peer.relayStarted = true;
+    clearTimeout(peer.connectTimer); peer.connectTimer = null;
+    clearTimeout(peer.hsTimer);
+    if (peer.session) { this.discardSession(peer.session); peer.session = null; }
+    this.discardPeerPc(peer);
+    peer.connected = false;
+    const url = this.lanApi.relayUrl(room.code, room.myId, 'host', peer.cid);
+    if (!url) {
+      this.roomStatus('无法切换服务器中继：联机服务器地址无效', 'bad');
+      this.roomHostPeerGone(room, peer);
+      return;
+    }
+    const ch = new RelayChannel(url, { isHost: true });
+    peer.mode = 'relay';
+    this.attachHostSession(room, peer, ch);
+    if (ch.closed) { this.roomHostPeerGone(room, peer); return; }
+    if (this.lan && this.lan.open) this.roomStatus(`正在通过服务器中继连接 ${peer.name}…`, 'warn');
+    try { this.lanApi.signal(room.code, room.myId, peer.cid, { kind: 'relay' }).catch(() => { }); } catch (e) { }
+  },
+  hostFallbackRelay(room, peer) {
+    if (room !== this.room || !peer || peer.gone || room.peers.get(peer.cid) !== peer) return;
+    if (peer.relayStarted) return;
+    if (peer.session && peer.session.open) return;
+    this.hostStartRelay(room, peer);
+  },
+  hostSendCand(room, peer, cand) {
+    if (room !== this.room || peer.gone || peer.relayStarted || room.peers.get(peer.cid) !== peer) return;
+    let c;
+    try {
+      c = cand.toJSON ? cand.toJSON() : { candidate: cand.candidate, sdpMid: cand.sdpMid, sdpMLineIndex: cand.sdpMLineIndex, usernameFragment: cand.usernameFragment };
+    } catch (e) { return; }
+    peer._candOut.push(c);
+    if (peer._candT) return;
+    peer._candT = setTimeout(() => {
+      peer._candT = 0;
+      const cs = peer._candOut; peer._candOut = [];
+      if (!cs.length || room !== this.room || peer.gone || peer.relayStarted) return;
+      try { this.lanApi.signal(room.code, room.myId, peer.cid, { kind: 'cand', cands: cs }).catch(() => { }); } catch (e) { }
+    }, 30);
+  },
   async hostPeerJoined(room, info) {
     if (room !== this.room || room.role !== 'host') return;
     if (room.peers.has(info.id)) return;
@@ -802,40 +1007,70 @@ const app = {
       try { await this.lanApi.signal(room.code, room.myId, info.id, { kind: 'reject', reason: '房间已满（最多 8 人）' }); } catch (e) { }
       return;
     }
-    const peer = { cid: info.id, name: info.name || '玩家', session: null, pc: null, connected: false, gone: false };
+    const peer = {
+      cid: info.id, name: info.name || '玩家', session: null, pc: null, connected: false, gone: false,
+      candQ: [], _candOut: [], _candT: 0, connectTimer: null, relayStarted: false, mode: '',
+    };
     room.peers.set(peer.cid, peer);
+    if (room.connMode === 'relay') { this.hostStartRelay(room, peer); return; }
     let off;
-    try { off = await createOfferPeer(); }
+    try { off = await createOfferPeer({ iceServers: this.iceServers(), onCand: (c) => this.hostSendCand(room, peer, c) }); }
     catch (e) {
-      room.peers.delete(peer.cid);
-      this.roomStatus('无法与玩家建立点对点连接：' + (e.message || e), 'bad');
+      if (room !== this.room || room.peers.get(peer.cid) !== peer) return;
+      if (peer.relayStarted) return;
+      // WebRTC 不可用（或创建失败）：直接回退服务器中继
+      this.hostStartRelay(room, peer);
       return;
     }
-    if (room !== this.room || room.peers.get(peer.cid) !== peer) { try { off.session.close(0); } catch (e) { } return; }
-    peer.session = off.session; peer.pc = off.pc;
-    off.session.onopen = () => {
-      peer.connected = true;
-      clearTimeout(peer.hsTimer);
-      peer.hsTimer = setTimeout(() => {
-        if (room !== this.room || room.peers.get(peer.cid) !== peer || peer.playerId || peer.gone) return;
-        this.rejectPeer(room, peer, '长时间未收到你的战舰数据，请重新加入房间');
-      }, 20000);
-    };
-    off.session.onmessage = (m) => this.roomHostMsg(room, peer, m);
-    off.session.onclose = () => this.roomHostPeerGone(room, peer);
+    if (room !== this.room || room.peers.get(peer.cid) !== peer || peer.gone || peer.relayStarted) {
+      try { off.session.close(0); } catch (e) { }
+      try { off.pc.close(); } catch (e) { }
+      return;
+    }
+    peer.session = off.session; peer.pc = off.pc; peer.mode = 'p2p';
+    this.attachHostSession(room, peer, off.session);
+    // 公网直连超时（严格 NAT / 防火墙拦截 UDP）自动切服务器中继；ICE 明确失败时立即切换
+    peer.connectTimer = setTimeout(() => this.hostFallbackRelay(room, peer), RELAY_WAIT_MS);
+    try {
+      off.pc.oniceconnectionstatechange = () => {
+        if (peer.relayStarted || !peer.pc) return;
+        if (off.pc.iceConnectionState === 'failed') this.hostFallbackRelay(room, peer);
+      };
+    } catch (e) { }
     try { await this.lanApi.signal(room.code, room.myId, peer.cid, { kind: 'offer', sdp: off.offerSdp }); }
     catch (e) {
-      if (room.peers.get(peer.cid) === peer) room.peers.delete(peer.cid);
-      try { off.session.close(0); } catch (err) { }
+      if (room.peers.get(peer.cid) === peer) {
+        clearTimeout(peer.connectTimer); peer.connectTimer = null;
+        this.discardSession(peer.session); peer.session = null;
+        this.discardPeerPc(peer);
+        room.peers.delete(peer.cid);
+        peer.gone = true;
+      }
     }
   },
   hostOnSignal(room, ev) {
     const d = ev.data || {};
-    if (d.kind !== 'answer') return;
     const peer = room.peers.get(ev.from);
-    if (!peer || !peer.pc) return;
-    peer.pc.setRemoteDescription({ type: 'answer', sdp: d.sdp }).catch((e) => {
-      this.roomStatus('与玩家建立连接失败：' + (e.message || e), 'bad');
+    if (!peer) return;
+    if (d.kind === 'cand') {
+      const list = d.cands || (d.cand ? [d.cand] : []);
+      for (const c of list) {
+        if (!peer.pc || peer.relayStarted) continue;
+        if (peer.pc.remoteDescription && peer.pc.remoteDescription.type) {
+          try { peer.pc.addIceCandidate(c).catch(() => { }); } catch (e) { }
+        } else peer.candQ.push(c);
+      }
+      return;
+    }
+    if (d.kind === 'relay_req') { this.hostStartRelay(room, peer); return; }
+    if (d.kind !== 'answer') return;
+    if (!peer.pc) return;
+    peer.pc.setRemoteDescription({ type: 'answer', sdp: d.sdp }).then(() => {
+      const q = peer.candQ; peer.candQ = [];
+      for (const c of q) { try { peer.pc && peer.pc.addIceCandidate(c).catch(() => { }); } catch (e) { } }
+    }).catch((e) => {
+      if (peer.relayStarted || !peer.pc) return;
+      this.hostFallbackRelay(room, peer);
     });
   },
   hostServerPeerLeft(room, cid) {
@@ -853,6 +1088,9 @@ const app = {
   },
   roomHostPeerGone(room, peer) {
     if (room !== this.room || !peer) return;
+    clearTimeout(peer.connectTimer); peer.connectTimer = null;
+    clearTimeout(peer.hsTimer);
+    clearTimeout(peer._candT); peer._candT = 0;
     if (this.battle && !this.battle.ended && room.phase === 'battle') {
       // 对局中客机离开 / 掉线（含服务器 leave 事件触发的主动离开）：交给 Game 让其战舰退出战斗、刷新房间名单，
       // 再由剩余存活队伍判定胜负（Game.handleGuestLeft 会回调 onNetPeerLeft 移除玩家并广播房间）
@@ -861,7 +1099,8 @@ const app = {
     }
     peer.gone = true;
     room.peers.delete(peer.cid);
-    if (peer.session) { try { peer.session.close(20); } catch (e) { } }
+    this.discardPeerPc(peer);
+    if (peer.session) { this.discardSession(peer.session); peer.session = null; }
     const idx = room.players.findIndex(p => p.id === peer.cid);
     if (idx >= 0) {
       room.players.splice(idx, 1);
@@ -908,12 +1147,21 @@ const app = {
       const st = fullStats(sd);
       if (!sd || !sd.blocks.length || st.sunk) { this.rejectPeer(room, peer, '战舰无效或浮力不足'); return; }
       if (room.players.length >= MAX_PLAYERS) { this.rejectPeer(room, peer, '房间已满（最多 8 人）'); return; }
+      const pname = String(m.name || peer.name || '玩家').trim().slice(0, 10) || '玩家';
+      const sum = this.shipSummary(sd);
+      // 吨位档次要求：只允许总吨位在范围内的战舰加入；不符合直接拒绝并告知实际吨位
+      if (!this.shipInTonnage(sum, room.tonnage)) {
+        const label = this.tonnageLabel(room.tonnage);
+        this.rejectPeer(room, peer, `本房间吨位要求 ${label}，你的战舰「${sum.name}」总吨位 ${sum.weight} t 不符合要求，无法加入；请更换战舰或让房主调整吨位要求`);
+        if (this.lan && this.lan.open) this.roomStatus(`${pname} 的战舰「${sum.name}」（${sum.weight} t）不符合本房间吨位要求 ${label}，已拒绝加入`, 'warn');
+        return;
+      }
       clearTimeout(peer.hsTimer);
       peer.playerId = peer.cid;
-      peer.name = String(m.name || peer.name || '玩家').trim().slice(0, 10) || '玩家';
+      peer.name = pname;
       room.players.push({
         id: peer.cid, name: peer.name, team: this.pickJoinTeam(room), ready: false, host: false, connected: true,
-        ship: this.shipSummary(sd), sd,
+        ship: sum, sd,
       });
       if (room.phase !== 'lobby') { room.phase = 'lobby'; room.starting = false; this.resetReady(room); }
       this.broadcastRoom(room);
@@ -929,6 +1177,10 @@ const app = {
       pl.team = t; pl.ready = false;
       this.broadcastRoom(room); this.afterRoomChange(room);
     } else if (m.t === 'rdy') {
+      if (m.v && !this.shipInTonnage(pl.ship, room.tonnage)) {
+        try { if (peer.session && peer.session.open) peer.session.send({ t: 'info', cls: 'bad', text: `无法准备：你的战舰总吨位 ${pl.ship ? pl.ship.weight : '?'} t 不符合本房间吨位要求（${this.tonnageLabel(room.tonnage)}），请先更换出战战舰` }); } catch (e) { }
+        return;
+      }
       pl.ready = !!m.v;
       this.broadcastRoom(room); this.afterRoomChange(room);
     } else if (m.t === 'ship') {
@@ -937,7 +1189,11 @@ const app = {
       try { sd = this.hydrateSd(m.sd, pl.name + '的战舰'); } catch (e) { return; }
       const st = fullStats(sd);
       if (!sd.blocks.length || st.sunk) return;
-      pl.sd = sd; pl.ship = this.shipSummary(sd); pl.ready = false;
+      const sum = this.shipSummary(sd);
+      pl.sd = sd; pl.ship = sum; pl.ready = false;
+      if (!this.shipInTonnage(sum, room.tonnage)) {
+        try { if (peer.session && peer.session.open) peer.session.send({ t: 'info', cls: 'warn', text: `你选择的战舰「${sum.name}」总吨位 ${sum.weight} t 不符合本房间吨位要求（${this.tonnageLabel(room.tonnage)}）：请更换出战战舰，否则无法准备和出战` }); } catch (e) { }
+      }
       this.broadcastRoom(room); this.afterRoomChange(room);
     } else if (m.t === 'back') {
       if (room.phase !== 'result') return;
@@ -948,17 +1204,21 @@ const app = {
     }
   },
   rejectPeer(room, peer, reason) {
+    clearTimeout(peer.connectTimer); peer.connectTimer = null;
+    clearTimeout(peer.hsTimer);
+    clearTimeout(peer._candT); peer._candT = 0;
     try { if (peer.session) peer.session.send({ t: 'reject', reason }); } catch (e) { }
     const s = peer.session;
     room.peers.delete(peer.cid);
     peer.gone = true;
+    this.discardPeerPc(peer);
     setTimeout(() => { try { if (s) s.close(30); } catch (e) { } }, 180);
     try { this.lanApi.leaveRoom(room.code, peer.cid); } catch (e) { }
   },
   broadcastRoom(room) {
     if (!room || room.role !== 'host') return;
     const state = {
-      t: 'room', code: room.code, teamCount: room.teamCount, phase: room.phase, round: room.round,
+      t: 'room', code: room.code, teamCount: room.teamCount, tonnage: this.tonnageNorm(room.tonnage), phase: room.phase, round: room.round,
       players: room.players.map(p => ({
         id: p.id, name: p.name, team: p.team | 0, ready: !!p.ready, host: !!p.host, connected: p.connected !== false,
         ship: p.ship || null,
@@ -973,6 +1233,7 @@ const app = {
   applyRoomState(room, m) {
     if (room !== this.room) return;
     room.teamCount = Math.max(MIN_TEAMS, Math.min(MAX_TEAMS, (m.teamCount | 0) || 2));
+    room.tonnage = this.tonnageNorm(m.tonnage);
     if (m.phase) room.phase = m.phase;
     if (m.round != null) room.round = m.round;
     const prevPhase = room._phase || room.phase;
@@ -997,6 +1258,7 @@ const app = {
       if (first && room.phase === 'lobby') this.roomStatus(`已进入房间 ${room.code}（${room.players.length} 人）：可换船/选边，准备好了点「准备」`, 'good');
     }
     else if (m.t === 'reject') this.lanKickedOut(room, m.reason || '无法加入房间');
+    else if (m.t === 'info') this.roomStatus(m.text || '', m.cls || '');
     else if (m.t === 'go') {
       room.pendingGo = { round: m.round || (room.round + 1), roster: m.roster || [], teamCount: m.teamCount || room.teamCount, auth: m.auth || null };
       room.round = room.pendingGo.round;
@@ -1007,33 +1269,119 @@ const app = {
       this.guestTryStartBattle(room);
     }
   },
-  // 客机：WebRTC 信令（收到 Offer → 生成 Answer）
+  // ===== 客机：WebRTC 信令（Offer/候选/切换中继）→ 直连失败自动服务器中继 =====
+  guestAddCands(room, list) {
+    for (const c of list) {
+      if (room.hostPc && room.hostPc.remoteDescription && room.hostPc.remoteDescription.type) {
+        try { room.hostPc.addIceCandidate(c).catch(() => { }); } catch (e) { }
+      } else room.candQ.push(c);
+    }
+  },
+  guestQueueCand(room, hostId, cand) {
+    if (room !== this.room) return;
+    let c;
+    try {
+      c = cand.toJSON ? cand.toJSON() : { candidate: cand.candidate, sdpMid: cand.sdpMid, sdpMLineIndex: cand.sdpMLineIndex, usernameFragment: cand.usernameFragment };
+    } catch (e) { return; }
+    room._candOut.push(c);
+    if (room._candT) return;
+    room._candT = setTimeout(() => {
+      room._candT = 0;
+      const cs = room._candOut; room._candOut = [];
+      if (!cs.length || room !== this.room || room.relayStarted) return;
+      const to = room.hostCid || hostId;
+      if (!to) return;
+      try { this.lanApi.signal(room.code, room.myId, to, { kind: 'cand', cands: cs }).catch(() => { }); } catch (e) { }
+    }, 30);
+  },
+  guestFallbackRelay(room) {
+    if (room !== this.room || room.relayStarted) return;
+    if (room.session && room.session.open) return;
+    clearTimeout(room.connectTimer); room.connectTimer = null;
+    this.roomStatus('点对点直连未成功，正在切换为服务器中继（公网也可稳定连接）…', 'warn');
+    try { this.lanApi.signal(room.code, room.myId, room.hostCid, { kind: 'relay_req' }).catch(() => { }); } catch (e) { }
+    this.guestStartRelay(room);
+  },
+  guestStartRelay(room) {
+    if (room !== this.room || room.relayStarted) return;
+    clearTimeout(room.connectTimer); room.connectTimer = null;
+    if (room.session && room.session.open) return; // 直连已成功，无需中继
+    room.relayStarted = true; room.hostConnecting = false;
+    if (room.session) { this.discardSession(room.session); room.session = null; }
+    if (room.hostPc) {
+      const pc = room.hostPc; room.hostPc = null;
+      try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; } catch (e) { }
+      try { pc.close(); } catch (e) { }
+    }
+    room.candQ = []; clearTimeout(room._candT); room._candT = 0; room._candOut = [];
+    const url = this.lanApi.relayUrl(room.code, room.myId, 'guest');
+    if (!url) {
+      this.roomStatus('无法使用服务器中继：联机服务器地址无效', 'bad');
+      this.roomGuestClosed(room);
+      return;
+    }
+    const ch = new RelayChannel(url, { isHost: false });
+    room.session = ch;
+    room._helloSent = false; room._gotRoom = false;
+    clearTimeout(room._helloTimer);
+    ch.onopen = () => this.roomGuestOpen(room);
+    ch.onmessage = (m) => this.roomGuestMsg(room, m);
+    ch.onclose = () => { if (room === this.room && room.session === ch) this.roomGuestClosed(room); };
+    if (ch.closed) { this.roomStatus('无法连接服务器中继：联机服务器地址无效', 'bad'); this.roomGuestClosed(room); }
+  },
   async guestOnSignal(room, ev) {
     if (room !== this.room || room.role !== 'guest') return;
     const d = ev.data || {};
     if (d.kind === 'reject') { this.lanKickedOut(room, d.reason || '无法加入房间'); return; }
-    if (d.kind !== 'offer' || room.session || room.hostConnecting) return;
+    if (d.kind === 'cand') { this.guestAddCands(room, d.cands || (d.cand ? [d.cand] : [])); return; }
+    if (d.kind === 'relay') { this.guestStartRelay(room); return; }
+    if (d.kind !== 'offer' || room.session || room.hostConnecting || room.relayStarted) return;
+    if (room.connMode === 'relay') return; // 已选始终中继：忽略 WebRTC offer
+    room.hostCid = room.hostCid || ev.from;
     room.hostConnecting = true;
     this.roomStatus('房主已响应，正在建立点对点连接…', 'warn');
     let off;
-    try { off = await acceptOfferPeer(d.sdp); }
-    catch (e) { room.hostConnecting = false; this.roomStatus('连接房主失败：' + (e.message || e), 'bad'); return; }
-    if (room !== this.room) { try { off.session.close(0); } catch (e) { } return; }
+    try { off = await acceptOfferPeer(d.sdp, { iceServers: this.iceServers(), onCand: (c) => this.guestQueueCand(room, ev.from, c) }); }
+    catch (e) {
+      room.hostConnecting = false;
+      if (room === this.room && !room.relayStarted) {
+        this.roomStatus('点对点连接失败：' + (e.message || e), 'warn');
+        this.guestFallbackRelay(room);
+      }
+      return;
+    }
+    if (room !== this.room || room.relayStarted || room.connMode === 'relay') {
+      room.hostConnecting = false;
+      try { off.session.close(0); } catch (e) { } try { off.pc.close(); } catch (e) { }
+      return;
+    }
     room.session = off.session; room.hostPc = off.pc;
     off.session.onopen = () => this.roomGuestOpen(room);
     off.session.onmessage = (m) => this.roomGuestMsg(room, m);
-    off.session.onclose = () => this.roomGuestClosed(room);
-    try { await this.lanApi.signal(room.code, room.myId, ev.from, { kind: 'answer', sdp: off.answerSdp }); }
-    catch (e) { this.roomGuestClosed(room); return; }
+    off.session.onclose = () => { if (room === this.room && room.session === off.session) this.roomGuestClosed(room); };
+    try {
+      off.pc.oniceconnectionstatechange = () => {
+        if (room !== this.room || room.relayStarted || room.hostPc !== off.pc) return;
+        if (off.pc.iceConnectionState === 'failed') this.guestFallbackRelay(room);
+      };
+    } catch (e) { }
+    const q = room.candQ; room.candQ = [];
+    for (const c of q) { try { off.pc.addIceCandidate(c).catch(() => { }); } catch (e) { } }
+    try { await this.lanApi.signal(room.code, room.myId, room.hostCid || ev.from, { kind: 'answer', sdp: off.answerSdp }); }
+    catch (e) { if (room === this.room && room.session === off.session) this.roomGuestClosed(room); return; }
     if (off.session.open) this.roomGuestOpen(room);
+    clearTimeout(room.connectTimer);
+    room.connectTimer = setTimeout(() => this.guestFallbackRelay(room), RELAY_WAIT_MS);
   },
   roomGuestOpen(room) {
     if (room !== this.room || room._helloSent) return;
     room._helloSent = true; room.hostConnecting = false;
+    clearTimeout(room.connectTimer); room.connectTimer = null;
     const sd = room.mySd || this.lanOwnSd();
     const n = (sd.blocks && sd.blocks.length) || 0;
-    this.roomStatus(`已连通房主，正在交换战舰与房间信息…（发送 ${n} 方块）`, 'good');
-    // 大船战舰数据会由 NetChannel 自动分片发送，不再受 WebRTC 单条消息 256KB 上限影响
+    const via = room.session && room.session.kind === 'relay' ? '（服务器中继）' : '';
+    this.roomStatus(`已连通房主${via}，正在交换战舰与房间信息…（发送 ${n} 方块）`, 'good');
+    // 大船战舰数据会由通道自动分片发送，不再受单条消息大小上限影响
     const ok = room.session.send({ t: 'hello', name: room.nick, sd: this.serializeSd(sd) });
     if (!ok) { this.roomStatus('战舰数据发送失败：与房主的连接已断开，请退出房间后重试', 'bad'); return; }
     clearTimeout(room._helloTimer);
@@ -1045,6 +1393,8 @@ const app = {
   roomGuestClosed(room) {
     if (room !== this.room) return;
     clearTimeout(room._helloTimer);
+    clearTimeout(room.connectTimer); room.connectTimer = null;
+    clearTimeout(room._candT); room._candT = 0;
     if (this.battle && !this.battle.ended) {
       if (room.phase === 'battle') {
         if (this.battle.config?.net?.authority) { this.markLobbyLost(room, '与房主的大厅连接已断开；当前对局由权威服务器继续，结束后请返回主菜单。'); return; }
@@ -1083,6 +1433,7 @@ const app = {
     if (new Set(ps.map(p => p.team)).size < 2) return false;
     for (const p of ps) {
       if (!p.ship || !p.ship.ok) return false;
+      if (!this.shipInTonnage(p.ship, room.tonnage)) return false;
       if (p.host) {
         if (room.phase === 'result' && !p.ready) return false; // 再来一局：房主也需点准备
       } else {
@@ -1096,6 +1447,8 @@ const app = {
     if (ps.length < 2) return '等待其他玩家加入…';
     if (new Set(ps.map(p => p.team)).size < 2) return '至少需要 2 支队伍有玩家（点击玩家旁的队伍按钮选边）';
     if (ps.some(p => !p.ship || !p.ship.ok)) return '有玩家的战舰无效，无法出战';
+    const tnOff = ps.filter(p => !this.shipInTonnage(p.ship, room.tonnage));
+    if (tnOff.length) return `吨位不符（要求 ${this.tonnageLabel(room.tonnage)}）：${tnOff.map(p => p.name).join('、')} 需更换战舰`;
     const wait = ps.filter(p => !p.host && !p.ready).map(p => p.name);
     if (wait.length) return `等待 ${wait.join('、')} 准备…`;
     const off = ps.filter(p => !p.host && p.connected === false);
@@ -1118,7 +1471,17 @@ const app = {
   roomToggleReady(room) {
     if (!room || room.phase !== 'lobby' || room.role !== 'guest') return;
     const me = room.players.find(p => p.id === room.myId); if (!me) return;
-    me.ready = !me.ready;
+    const next = !me.ready;
+    if (next) {
+      const mySd = room.mySd || this.lanOwnSd();
+      const mySum = mySd ? this.shipSummary(mySd) : me.ship;
+      if (!this.shipInTonnage(mySum, room.tonnage)) {
+        this.roomStatus(`你的战舰「${mySum.name}」总吨位 ${mySum.weight} t 不符合本房间吨位要求（${this.tonnageLabel(room.tonnage)}），请先更换出战战舰再准备`, 'bad');
+        this.renderRoom();
+        return;
+      }
+    }
+    me.ready = next;
     if (room.session && room.session.open) room.session.send({ t: 'rdy', v: me.ready });
     this.renderRoom();
   },
@@ -1137,7 +1500,7 @@ const app = {
   },
   // 房主：开始新一局（大厅开始 / 结算后再来一局共用）
   // 默认把战斗交给部署联机服务器的机器上的权威战斗服务（authority.mjs）模拟：房主浏览器也只是普通客户端。
-  // 只有旧版服务器（/api/ping 没有 authority 字段）才回退到 WebRTC 房主浏览器权威的兼容模式。
+  // 只有旧版服务器（/api/ping 没有 authority 字段或 authority.ok=false）才回退到 WebRTC 房主浏览器权威的兼容模式。
   async hostStartBattle(room) {
     if (!room || room.role !== 'host' || room.starting || room.phase === 'battle') return;
     if (!this.canHostStart(room, room.phase === 'lobby')) return;
@@ -1170,7 +1533,7 @@ const app = {
         return;
       }
     } else {
-      console.warn('[Iron Sea] 联机服务器未提供权威战斗服务：回退到房主浏览器权威的兼容模式');
+      console.warn('[Iron Sea] 联机服务器未提供权威战斗服务：回退到 WebRTC 房主浏览器权威的兼容模式');
     }
     if (this.room !== room) return;
     room.phase = 'battle'; room.round++; room.starting = true;
@@ -1206,7 +1569,7 @@ const app = {
     this.beginNetBattle(room, 'guest', players, auth);
   },
   // 双方共用：用同一份 roster 创建联机战斗（主机/客机都按相同下标生成全部战舰）
-  // authority != null：双方都作为权威服务器的客户端（role 配置为 guest → NetGuest + WS）；否则为旧版 WebRTC 房主权威
+  // authority != null：双方都作为权威服务器的客户端（role 配置为 guest → NetGuest + WS）；否则为 WebRTC 路径（房主权威 / 中继）
   beginNetBattle(room, role, players, authority = null) {
     if (this.builder) this.builder.stop();
     if (this.battle) { this.battle.dispose({ keepSession: true }); this.battle = null; }
@@ -1290,6 +1653,29 @@ const app = {
       tc.classList.add('hidden'); ro.classList.remove('hidden'); ab.classList.add('hidden');
       ro.textContent = `${room.teamCount} 队`;
     }
+    // ===== 吨位档次要求（房主可在房间大厅设置；客机只读展示）=====
+    const tn = this.tonnageNorm(room.tonnage);
+    const canSetTn = room.role === 'host' && room.phase === 'lobby';
+    const tnEdit = $('room-tonnage-edit'), tnRo = $('room-tonnage-ro');
+    if (tnEdit) tnEdit.classList.toggle('hidden', !canSetTn);
+    if (tnRo) { tnRo.textContent = `要求：${this.tonnageLabel(tn)}`; tnRo.classList.toggle('hidden', canSetTn); }
+    const tnSel = $('room-tonnage-preset'), tnMin = $('room-tonnage-min'), tnMax = $('room-tonnage-max'), tnCustom = $('room-tonnage-custom');
+    if (canSetTn && tnSel) {
+      const pre = this.tonnagePresetOf(tn);
+      if (tnSel.value !== pre) tnSel.value = pre;
+      if (tnCustom) tnCustom.classList.toggle('hidden', pre !== 'custom');
+      if (tnMin && document.activeElement !== tnMin) tnMin.value = tn.min ? String(tn.min) : '';
+      if (tnMax && document.activeElement !== tnMax) tnMax.value = tn.max ? String(tn.max) : '';
+    }
+    const meP = room.players.find(p => p.id === room.myId);
+    const mySum = meP && meP.ship;
+    const note = $('room-tonnage-note');
+    if (note) {
+      if (!tn.min && !tn.max) note.innerHTML = '';
+      else if (!mySum || (!mySum.count && !mySum.weight)) note.innerHTML = '';
+      else if (this.shipInTonnage(mySum, tn)) note.innerHTML = `<span class="ok">✓ 你的战舰「${this.esc(mySum.name)}」总吨位 ${mySum.weight} t，符合本房间吨位要求（${this.tonnageLabel(tn)}）</span>`;
+      else note.innerHTML = `<span class="bad">✗ 你的战舰「${this.esc(mySum.name)}」总吨位 ${mySum.weight} t 不符合本房间吨位要求（${this.tonnageLabel(tn)}）：${room.role === 'guest' ? '请更换出战战舰后才能准备/出战' : '请更换战舰或调整要求后才能开始战斗'}</span>`;
+    }
     const box = $('room-players');
     box.innerHTML = '';
     if (!room.players.length) {
@@ -1297,9 +1683,10 @@ const app = {
     }
     for (const pl of room.players) {
       const row = document.createElement('div');
-      row.className = 'room-player' + (pl.id === room.myId ? ' me' : '');
+      const tnOk = !pl.ship || this.shipInTonnage(pl.ship, tn);
+      row.className = 'room-player' + (pl.id === room.myId ? ' me' : '') + (tnOk ? '' : ' out-tonnage');
       const canEditTeam = room.phase === 'lobby' && (room.role === 'host' || pl.id === room.myId);
-      const info = pl.ship ? `${pl.ship.name} · ${pl.ship.count} 块${pl.ship.sunk ? ' · 会沉没' : ''}` : '未选择战舰';
+      const info = pl.ship ? `${pl.ship.name} · ${pl.ship.count} 块 · ${pl.ship.weight} t${pl.ship.sunk ? ' · 会沉没' : ''}${tnOk ? '' : ' · 吨位不符'}` : '未选择战舰';
       let chips = '';
       for (let t = 0; t < room.teamCount; t++) {
         const ti = teamInfo(t);
@@ -1308,6 +1695,7 @@ const app = {
       }
       let stateTxt = '';
       if (pl.host) stateTxt = '<span class="rp-state host">房主</span>';
+      else if (!tnOk && (room.phase === 'lobby' || room.phase === 'result')) stateTxt = '<span class="rp-state tonnage">吨位不符</span>';
       else if (room.phase === 'lobby' || room.phase === 'result') stateTxt = pl.ready ? '<span class="rp-state ready">已准备</span>' : '<span class="rp-state">未准备</span>';
       row.innerHTML = `<span class="rp-dot" style="background:${teamColor(pl.team)}"></span>
         <span class="rp-name">${this.esc(pl.name)}${pl.id === room.myId ? ' <em>你</em>' : ''}${pl.host ? ' <em>房主</em>' : ''}</span>
@@ -1328,10 +1716,27 @@ const app = {
       startBtn.classList.add('hidden'); readyBtn.classList.remove('hidden');
       const me = room.players.find(p => p.id === room.myId);
       const rdy = !!(me && me.ready);
-      readyBtn.disabled = room.phase !== 'lobby' || !me;
+      const ownOk = !!me && this.shipInTonnage(me.ship, tn);
+      readyBtn.disabled = room.phase !== 'lobby' || !me || !ownOk;
       readyBtn.className = 'btn' + (rdy ? '' : ' btn-primary');
-      readyBtn.textContent = rdy ? '取消准备' : '准备';
+      readyBtn.textContent = (room.phase === 'lobby' && me && !ownOk) ? '吨位不符' : (rdy ? '取消准备' : '准备');
     }
+  },
+
+  // 复制邀请链接（好友打开 ?room=CODE 页面会自动打开联机并加入房间）
+  copyInviteLink() {
+    const room = this.room; if (!room) return;
+    const ib = this.inviteBase();
+    if (!ib) {
+      this.roomStatus(`当前通过 localhost 打开页面且服务器未配置公网地址，无法生成好友可用的邀请链接：请让好友打开你的局域网/公网服务器地址，再输入房间码 ${room.code}`, 'warn');
+      return;
+    }
+    const link = `${ib}/index.html?room=${room.code}`;
+    const done = () => this.roomStatus(`邀请链接已复制：${link}（好友打开即自动加入房间；也可只发房间码 ${room.code}）`, 'good');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done).catch(done);
+      else done();
+    } catch (e) { done(); }
   },
 
   // 主动离开房间（通知对端并关闭数据通道与信令轮询）
@@ -1339,9 +1744,15 @@ const app = {
     const room = this.room;
     if (!room) return;
     this.room = null;
+    clearTimeout(room.connectTimer); room.connectTimer = null;
+    clearTimeout(room._candT); room._candT = 0;
     if (room.role === 'host') {
       for (const p of room.peers.values()) {
-        if (!p || !p.session) continue;
+        if (!p) continue;
+        clearTimeout(p.connectTimer); p.connectTimer = null;
+        clearTimeout(p.hsTimer);
+        clearTimeout(p._candT); p._candT = 0;
+        if (!p.session) continue;
         try { p.session.send({ t: 'bye' }); } catch (e) { }
         try { p.session.close(20); } catch (e) { }
       }
@@ -1379,6 +1790,10 @@ const app = {
     $('lan-ship-select').addEventListener('change', (e) => { this.sfx.click(); this.lanPickShip(e.target.value); });
     $('room-ship-select').addEventListener('change', (e) => { this.sfx.click(); this.lanPickShip(e.target.value); });
     $('lan-btn-server').addEventListener('click', () => { this.sfx.click(); this.lanApplyServer(true); });
+    const cmode = $('lan-conn-mode');
+    if (cmode) cmode.addEventListener('change', (e) => { this.sfx.click(); this.lanSetConnMode(e.target.value); });
+    const clink = $('room-copy-link');
+    if (clink) clink.addEventListener('click', () => { this.sfx.click(); this.copyInviteLink(); });
     $('lan-server-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); this.sfx.click(); this.lanApplyServer(true); } });
     $('lan-btn-import').addEventListener('click', () => { this.sfx.click(); this.lanImportPick(false); });
     $('room-btn-import').addEventListener('click', () => { this.sfx.click(); this.lanImportPick(true); });
@@ -1394,6 +1809,32 @@ const app = {
     $('room-ready').addEventListener('click', () => { this.sfx.click(); this.roomToggleReady(this.room); });
     $('room-leave').addEventListener('click', () => { this.sfx.click(); this.leaveRoom(); });
     $('room-autobalance').addEventListener('click', () => { this.sfx.click(); this.hostAutoBalance(this.room); });
+    const tnPreset = $('room-tonnage-preset');
+    if (tnPreset) tnPreset.addEventListener('change', (e) => {
+      const room = this.room; if (!room || room.role !== 'host' || room.phase !== 'lobby') return;
+      const v = e.target.value; this.sfx.click();
+      if (v === 'custom') {
+        const wrap = $('room-tonnage-custom'); if (wrap) wrap.classList.remove('hidden');
+        const mi = $('room-tonnage-min');
+        if (mi) { if (!mi.value && room.tonnage && room.tonnage.min) mi.value = String(room.tonnage.min); try { mi.focus(); } catch (err) { } }
+        return;
+      }
+      const map = { any: [0, 0], light: [0, 500], medium: [500, 1500], heavy: [1500, 0] };
+      const r = map[v] || [0, 0];
+      this.hostSetTonnage(room, r[0], r[1]);
+    });
+    const applyTonnage = () => {
+      const room = this.room; if (!room || room.role !== 'host' || room.phase !== 'lobby') return;
+      this.sfx.click();
+      const mn = $('room-tonnage-min'), mx = $('room-tonnage-max');
+      this.hostSetTonnage(room, mn ? mn.value : 0, mx ? mx.value : 0);
+    };
+    const tnApply = $('room-tonnage-apply');
+    if (tnApply) tnApply.addEventListener('click', applyTonnage);
+    for (const id of ['room-tonnage-min', 'room-tonnage-max']) {
+      const el = $(id);
+      if (el) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); applyTonnage(); } });
+    }
     $('room-copy-code').addEventListener('click', () => {
       const room = this.room; if (!room) return;
       const done = () => this.roomStatus(`房间码 ${room.code} 已复制，发给好友即可加入`, 'good');

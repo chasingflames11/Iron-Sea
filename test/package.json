@@ -1,6 +1,6 @@
 {
   "name": "iron-sea-tests",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Iron Sea（钢铁怒海）Puppeteer 端到端测试与模拟脚本",
   "main": "index.js",
   "scripts": {

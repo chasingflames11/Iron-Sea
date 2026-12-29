@@ -1,6 +1,6 @@
 // 端到端全流程：存档 / 船坞操作 / 第一人称各类武器 / 战术界面 / 暂停 / 结算（胜、负）
 import puppeteer from 'puppeteer-core';
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const URL = 'http://127.0.0.1:8765/index.html';
 const out = 'test/shots';
 const sleep = ms => new Promise(r => setTimeout(r, ms));

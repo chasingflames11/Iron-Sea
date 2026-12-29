@@ -1,7 +1,7 @@
 // 弹药系统：炮弹、鱼雷、导弹、火箭弹、深水炸弹、拦截弹
 import * as THREE from '../lib/three.module.js';
-import { damageOf, blastOf, blastFalloff, ammoWeight, rangeOf, TORPEDO_SPEED, TORPEDO_AIR_SPEED, ROCKET_SPEED, gunMuzzleSpeed } from './data.js?v=0.1.0';
-import { waveHeight, clamp } from './naval.js?v=0.1.0';
+import { damageOf, blastOf, blastFalloff, ammoWeight, rangeOf, TORPEDO_SPEED, TORPEDO_AIR_SPEED, ROCKET_SPEED, gunMuzzleSpeed, specOf, interceptChance } from './data.js?v=0.1.1';
+import { waveHeight, clamp } from './naval.js?v=0.1.1';
 
 
 const G = 18;
@@ -204,10 +204,11 @@ export class Weapons {
       }
       case 'ciws': {
         // 继承载舰速度（世界系），并记录上一帧位置用于扫掠碰撞，避免高速拦截弹“穿过”导弹
+        const spC = specOf('ciws', opts.params || null);
         const d = dir.clone().normalize();
-        const vel = d.clone().multiplyScalar(340);
+        const vel = d.clone().multiplyScalar(340 * (spC?.speedMul ?? 1));
         if (opts.carrierVel) vel.add(opts.carrierVel);
-        const o = { kind: 'shell', type: 'ciws', team, owner, pos: origin.clone(), prevPos: origin.clone(), vel, dmg: opts.dmg ?? 8, life: 0, maxLife: 0.75, gravity: false, interceptor: true, targetable: true, radius: 0.06 };
+        const o = { kind: 'shell', type: 'ciws', team, owner, pos: origin.clone(), prevPos: origin.clone(), vel, dmg: opts.dmg ?? damageOf('ciws', opts.params), life: 0, maxLife: 0.75, gravity: false, interceptor: true, targetable: true, radius: 0.06, srcId: opts.srcId ?? null, srcParams: opts.params || null, vuln: 1 };
         // 明显可见的曳光弹：亮芯 + 橙色光晕，朝向飞行方向
         const tr = new THREE.Group();
         const core = new THREE.Mesh(GEO.ciwsTracer, M.ciwsTracer);
@@ -226,7 +227,9 @@ export class Weapons {
       }
       case 'vls': case 'sam': {
         const t = kind;
-        const o = { kind: 'missile', type: t, team, owner, pos: origin.clone(), vel: dir.clone().normalize().multiplyScalar(opts.speed ?? (t === 'vls' ? 14 : 30)), dmg: opts.dmg ?? damageOf(t), blast: blastOf(t), falloff: blastFalloff(t), life: 0, maxLife: 40, targetable: true, radius: 0.35, target: opts.target || null, targetPoint: opts.targetPoint || null, speed: (t === 'vls' ? 82 : 96) * speedMul, turn: t === 'vls' ? 1.5 : 2.2, cruiseAlt: opts.cruiseAlt ?? 16, boost: 0.6, state: 'boost', radar: !!opts.radar, trailT: 0 };
+        const P = opts.params || null;
+        const spM = specOf(t, P);
+        const o = { kind: 'missile', type: t, team, owner, pos: origin.clone(), vel: dir.clone().normalize().multiplyScalar(opts.speed ?? (t === 'vls' ? 14 : 30)), dmg: opts.dmg ?? damageOf(t, P), blast: opts.blast ?? blastOf(t, P), falloff: blastFalloff(t), life: 0, maxLife: 40, targetable: true, radius: 0.35, target: opts.target || null, targetPoint: opts.targetPoint || null, speed: (t === 'vls' ? 82 : 96) * speedMul * (spM?.speedMul ?? 1), turn: (t === 'vls' ? 1.5 : 2.2) * (spM?.turnMul ?? 1), cruiseAlt: opts.cruiseAlt ?? 16, boost: 0.6, state: 'boost', radar: !!opts.radar, trailT: 0, srcId: opts.srcId ?? null, srcParams: P, vuln: spM?.vuln ?? 1, spec: P?.spec || 'std' };
         if (opts.vel) { o.vel.copy(opts.vel); o.state = 'cruise'; }
         o.mesh = new THREE.Mesh(GEO.missile, team === ownTeam ? M.missile : M.missileRed); o.mesh.position.copy(o.pos); scene.add(o.mesh);
         if (t === 'vls' && !opts.vel) o.pos.y += 0.3;
@@ -249,12 +252,14 @@ export class Weapons {
       case 'aa': {
         // 防空炮弹：高初速、带重力、近炸引信（接近敌机/来袭弹药或引信到期即空爆）
         const cal = opts.caliber ?? 40;
-        const v = (900 + (cal - 30) * 6) * speedMul;
+        const spA = specOf('aa', opts.params || null);
+        const v = (900 + (cal - 30) * 6) * speedMul * (spA?.speedMul ?? 1);
         const d = dir.clone().normalize();
         const o = {
           kind: 'aa', type: 'aa', team, owner, pos: origin.clone(), prevPos: origin.clone(), vel: d.clone().multiplyScalar(v),
           dmg: opts.dmg ?? damageOf('aa', opts.params), blast: opts.blast ?? blastOf('aa', opts.params), falloff: blastFalloff('aa'),
           life: 0, maxLife: 2.4, gravity: true, prox: 4.4, radius: 0.1, targetable: false, interceptor: false, big: false,
+          srcId: opts.srcId ?? null, srcParams: opts.params || null, vuln: 1,
         };
         const tr = new THREE.Mesh(GEO.aaTracer, M.aaShell); tr.position.copy(o.pos);
         tr.quaternion.setFromUnitVectors(v3(0, 0, 1), d);
@@ -463,6 +468,8 @@ export class Weapons {
         if (o.kind === 'torpedo') continue;
         if (segDistSq(w.prevPos, w.pos, o.pos) < HIT_R2) {
           if (o.kind === 'fighter') { this.damageAircraft(o, w.dmg, w.owner); return true; }
+          // 近防炮拦截来袭导弹/炸弹/火箭：按规格成功率判定，未拦下则继续飞行（该炮对本目标不再重掷）
+          if (o.kind !== 'shell' && !this.tryIntercept(w, o, 'ciws')) continue;
           game.effects.explosion(o.pos, 1.45, { color: 0xffd27a, core: 0xffffff, water: false });
           game.effects.smoke(o.pos, 0.9, 0x6a6a6a, 0.7);
           game.sfx.hit(o.pos, 0.9);
@@ -577,11 +584,14 @@ export class Weapons {
       const d = f.pos.distanceTo(p);
       if (d <= w.blast + 1.4) this.damageAircraft(f, w.dmg * Math.max(0.3, 1 - 0.5 * d / (w.blast + 1.4)), w.owner);
     }
-    // 近炸破片顺带拦截附近来袭弹药
+    // 近炸破片顺带拦截附近来袭弹药（按防空炮规格的拦截成功率判定，未拦下则目标继续突防）
     for (const o of this.list) {
       if (o === w || o.dead || o.team === w.team || !o.targetable) continue;
       if (o.kind === 'shell' || o.kind === 'aa' || o.kind === 'torpedo') continue;
-      if (o.pos.distanceTo(p) <= w.blast + 2.2) this.destroyIncoming(o, w.team);
+      if (o.pos.distanceTo(p) <= w.blast + 2.2) {
+        if (!this.tryIntercept(w, o, 'aa')) continue;
+        this.destroyIncoming(o, w.team);
+      }
     }
     // 对舰破片（很弱）：防空炮以对空为主，破片只能刮伤舰体
     this.blast({ team: w.team, owner: w.owner, prevPos: w.prevPos }, p, w.dmg * AA_SHIP_DMG_MUL, Math.min(1.1, w.blast * 0.35), 0.95);
@@ -645,6 +655,22 @@ export class Weapons {
     return false;
   }
 
+  // 单次拦截判定：同一艘船的同类型防御武器（ciws / aa / sam）对同一枚来袭弹药共享一次“是否拦截成功”的掷骰，
+  // 成功率 = 该武器规格的 pk × 来袭弹被拦截系数 vuln；失败 = 来袭弹成功突防该层防御（该船同类型武器不再重掷，多座只提升射速/覆盖而非把概率乘到 100%）。
+  // 不同舰艇、不同类型防御各自独立判定；无 owner/srcId 的弹药（如测试直接生成的拦截弹）各自独立判定。
+  tryIntercept(w, target, defType) {
+    const shipKey = (w.owner && w.owner.id != null) ? ('s' + w.owner.id) : (w.srcId != null ? ('b' + w.srcId) : ('p' + w.id));
+    const key = defType + ':' + shipKey;
+    let m = target._interceptRolls;
+    if (!m) m = target._interceptRolls = new Map();
+    if (m.has(key)) return m.get(key);
+    const pk = interceptChance(defType, w.srcParams || null, target.vuln ?? 1);
+    const ok = Math.random() < pk;
+    m.set(key, ok);
+    if (!ok && this.game && this.game.stats) this.game.stats.evaded = (this.game.stats.evaded || 0) + 1;
+    return ok;
+  }
+
   destroyIncoming(o, byTeam) {
     if (o.dead) return;
     const game = this.game;
@@ -680,7 +706,10 @@ export class Weapons {
     // 可能被拦截弹/导弹拦截
     for (const o of this.list) {
       if (o === w || o.dead || !o.interceptor || o.team === w.team) continue;
-      if (o.pos.distanceToSquared(w.pos) < 3.0 * 3.0) { this.destroyIncoming(w, o.team); return true; }
+      if (o.pos.distanceToSquared(w.pos) < 3.0 * 3.0) {
+        if (!this.tryIntercept(o, w, 'ciws')) continue;
+        this.destroyIncoming(w, o.team); return true;
+      }
     }
     const s = this.hitShips(w);
     if (s) {
@@ -807,6 +836,7 @@ export class Weapons {
       if (o === w || o.dead || o.team === w.team || !o.interceptor) continue;
       if (o.pos.distanceToSquared(w.pos) < 3.5 * 3.5 || (o.prevPos && segDistSq(o.prevPos, o.pos, w.pos) < 3.5 * 3.5)) {
         if (o.kind === 'fighter') { this.damageAircraft(o, 25, null); continue; }
+        if (!this.tryIntercept(o, w, 'ciws')) continue;
         this.destroyIncoming(w, o.team); return true;
       }
     }
@@ -903,7 +933,10 @@ export class Weapons {
       this.blast(w, fx, w.dmg * 0.35, 1.2, 0.7, t);
     } else {
       this.missileExplodeFx(w, w.pos);
-      if (t && !t.dead && t.targetable) this.destroyIncoming(t, w.team);
+      if (t && !t.dead && t.targetable) {
+        // SAM 拦截来袭导弹：按 SAM 规格拦截成功率判定；未成功则目标继续飞行（突防）
+        if (w.type !== 'sam' || this.tryIntercept(w, t, 'sam')) this.destroyIncoming(t, w.team);
+      }
       this.blast(w, w.pos.clone(), w.dmg * 0.7, w.blast, w.falloff);
     }
   }
@@ -919,7 +952,14 @@ export class Weapons {
     }
     for (const o of this.list) {
       if (o === w || o.dead || !o.targetable || o.team === w.team || o.interceptor) continue;
-      if (o.pos.distanceToSquared(p) < (radius + 1.5) * (radius + 1.5)) this.destroyIncoming(o, w.team);
+      if (o.pos.distanceToSquared(p) < (radius + 1.5) * (radius + 1.5)) {
+        // 只有防空导弹（SAM）的拦截战斗部会顺带拦截附近来袭弹药（按 SAM 规格成功率判定）；
+        // 对海导弹 / 舰炮 / 炸弹 / 防空炮破片（w.kind 为空）/ 深弹的爆炸一律不再隔空清除来袭弹
+        // （防空炮的拦截在 aaBurst 里按 AA 规格概率判定，不能借破片 blast 绕过）
+        if (!(w.kind === 'missile' && w.type === 'sam')) continue;
+        if (!this.tryIntercept(w, o, 'sam')) continue;
+        this.destroyIncoming(o, w.team);
+      }
     }
   }
 

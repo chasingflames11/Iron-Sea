@@ -1,7 +1,7 @@
 // 武器火控系统（玩家与 AI 共用）
 import * as THREE from '../lib/three.module.js';
-import { TT, damageOf, rangeOf, fireRate, gunMuzzleSpeed, ROCKET_SPEED, blastOf } from './data.js?v=0.1.0';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.0';
+import { TT, damageOf, rangeOf, fireRate, gunMuzzleSpeed, ROCKET_SPEED, blastOf, specOf } from './data.js?v=0.1.1';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
 
 const G = 18;
 
@@ -96,7 +96,7 @@ export function aimPointForWeapon(ship, b, rayOrigin, rayDir, maxRange) {
 export function muzzleSpeedOf(b) {
   if (b.type === 'gun') return gunMuzzleSpeed(b.params.caliber ?? 127);
   if (b.type === 'rocket') return ROCKET_SPEED;
-  if (b.type === 'aa') return 900 + ((b.params.caliber ?? 40) - 30) * 6;
+  if (b.type === 'aa') return (900 + ((b.params.caliber ?? 40) - 30) * 6) * (specOf('aa', b.params)?.speedMul ?? 1);
   return 100;
 }
 
@@ -104,7 +104,7 @@ export function muzzleSpeedOf(b) {
 export function updateWeaponSystems(game, ship, dt) {
   if (!ship.alive || ship.status === 'dead') return;
   const boilerBonus = 1 + 0.05 * countAlive(ship, 'boiler');
-  const reactorBonus = 1 + 0.03 * countAlive(ship, 'reactor');
+  const reactorBonus = ship.missileBoost ? ship.missileBoost() : 1;
   for (const b of ship.blocks) {
     if (!b.alive) continue;
     b.cd = Math.max(-1, b.cd - dt);
@@ -149,7 +149,7 @@ export function updateWeaponSystems(game, ship, dt) {
           const spread = 0.006 + Math.min(0.006, Math.abs(ship.speed) * 0.0004);
           const dir = mz.dir.clone().add(new THREE.Vector3((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread)).normalize();
           b.ammo--;
-          game.spawnQueue.push({ owner: ship, kind: 'aa', origin: mz.pos, dir, caliber: b.params.caliber ?? 40, params: b.params, speedMul: boilerBonus, dmg: damageOf('aa', b.params), blast: blastOf('aa', b.params) });
+          game.spawnQueue.push({ owner: ship, kind: 'aa', origin: mz.pos, dir, caliber: b.params.caliber ?? 40, params: b.params, srcId: b.id, speedMul: boilerBonus, dmg: damageOf('aa', b.params), blast: blastOf('aa', b.params) });
           game.effects.muzzle(mz.pos, 0.7 + (b.params.caliber ?? 40) / 80, 0xffdd88);
           if (Math.random() < 0.6) game.effects.smoke(mz.pos, 0.8, 0xcfcfcf, 0.55, mz.dir.clone().multiplyScalar(4));
           game.sfx.gun(mz.pos, 0.6);
@@ -217,7 +217,7 @@ function updateCiws(game, ship, b, dt) {
     dir.x += (Math.random() - 0.5) * sp; dir.y += (Math.random() - 0.5) * sp; dir.z += (Math.random() - 0.5) * sp; dir.normalize();
     b.ammo--;
     lastDir = dir;
-    game.spawnQueue.push({ owner: ship, kind: 'ciws', origin: wp.clone(), dir, dmg: 8, carrierVel: shipVel.clone() });
+    game.spawnQueue.push({ owner: ship, kind: 'ciws', origin: wp.clone(), dir, dmg: damageOf('ciws', b.params), carrierVel: shipVel.clone(), params: b.params, srcId: b.id });
   }
   // 每轮点射都喷出明显炮口焰与硝烟（之前只在首发射时闪一下）
   if (shots > 0 && lastDir) {
@@ -234,13 +234,14 @@ export function launchMissile(game, ship, b, target, opts = {}) {
   if (!b.alive || b.ammo <= 0) return false;
   const c = ship.ctrl(b);
   const mz = ship.muzzleWorld(b, c);
-  const reactorBonus = 1 + 0.03 * countAlive(ship, 'reactor');
+  const reactorBonus = ship.missileBoost ? ship.missileBoost() : 1;
   const type = b.type; // vls | sam
   b.ammo--;
   game.spawnQueue.push({
     owner: ship, team: ship.team, kind: type, origin: mz.pos, dir: mz.dir.clone(),
     target, targetPoint: opts.targetPoint || null,
-    speedMul: reactorBonus * (opts.speedMul ?? 1), dmg: opts.dmg,
+    speedMul: reactorBonus * (opts.speedMul ?? 1), dmg: opts.dmg ?? damageOf(type, b.params),
+    params: b.params, srcId: b.id,
     cruiseAlt: opts.cruiseAlt ?? (type === 'vls' ? 16 : 18),
   });
   game.effects.muzzle(mz.pos, type === 'vls' ? 1.2 : 1.6, 0xffcc66);
