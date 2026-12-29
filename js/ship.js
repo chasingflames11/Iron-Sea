@@ -1,9 +1,9 @@
 // 战斗中的军舰：方块级毁伤、真实浮力/进水/倾覆、动力、武器实时状态
 import * as THREE from '../lib/three.module.js';
-import { TT, blockSize, blockDims, blockStrength, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=29';
-import { fullStats, computeStats, computePropulsion, propWeights } from './shipdata.js?v=29';
-import { buildBlock, BlockBatch } from './models.js?v=29';
-import { waveHeight, clamp, angDiff } from './naval.js?v=29';
+import { TT, blockSize, blockDims, blockStrength, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.0';
+import { fullStats, computeStats, computePropulsion, propWeights } from './shipdata.js?v=0.1.0';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.0';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.0';
 
 function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
 const STEEL_D = 7.85, SEA = 1.025;

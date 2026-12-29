@@ -1,5 +1,5 @@
 // 船只数据：方块列表 -> 网格、吃水、浮力、重心、推进等
-import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir } from './data.js?v=29';
+import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir } from './data.js?v=0.1.0';
 
 export function k(x, y, z) { return x + ',' + y + ',' + z; }
 

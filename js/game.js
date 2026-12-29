@@ -1,17 +1,17 @@
 // 战斗场景：生成舰船、驾驶、武器操控（第一人称）、HUD（仪表盘/雷达图/舰体情况图）
 import * as THREE from '../lib/three.module.js';
-import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=29';
-import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=29';
-import { Warship } from './ship.js?v=29';
-import { Weapons } from './weapons.js?v=29';
-import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=29';
-import { initAI, updateAI, AI_SKILL } from './ai.js?v=29';
-import { updateAutoFire } from './autofire.js?v=29';
-import { drawTopView } from './builder.js?v=29';
-import { IslandField } from './islands.js?v=29';
-import { AirSystem } from './air.js?v=29';
-import { NetHost, NetGuest } from './net.js?v=29';
-import { teamName, teamColor } from './teams.js?v=29';
+import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.0';
+import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=0.1.0';
+import { Warship } from './ship.js?v=0.1.0';
+import { Weapons } from './weapons.js?v=0.1.0';
+import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.0';
+import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.0';
+import { updateAutoFire } from './autofire.js?v=0.1.0';
+import { drawTopView } from './builder.js?v=0.1.0';
+import { IslandField } from './islands.js?v=0.1.0';
+import { AirSystem } from './air.js?v=0.1.0';
+import { NetHost, NetGuest } from './net.js?v=0.1.0';
+import { teamName, teamColor } from './teams.js?v=0.1.0';
 
 const $ = id => document.getElementById(id);
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -91,7 +91,7 @@ export class Battle {
     else if (this.netMode === 'guest' && config.net?.session) this.netGuest = new NetGuest(this, config.net.session, this.selfIndex);
     if (this.netMode) {
       const hv = $('hud-version');
-      if (hv) hv.textContent = this.netMode === 'host' ? 'v1.29 · 联机主机' : 'v1.29 · 联机客机';
+      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.0 · 联机主机' : 'v0.1.0 · 联机客机';
     }
   }
 

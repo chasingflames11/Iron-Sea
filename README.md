@@ -10,7 +10,7 @@
 
 本项目以 **AGPL-3.0** 开源，欢迎 Star、Issue 与 PR。
 
-- **当前版本**：v1.29（`index.html`、`js/main.js` 与 HUD 中显示的版本号）
+- **当前版本**：v0.1.0（`index.html`、`js/main.js` 与 HUD 中显示的版本号）
 - **技术栈**：原生 ES Module（无打包、无构建步骤）+ 本地化的 Three.js r188 + Python 3 标准库信令服务器
 - **联机**：WebRTC DataChannel，房主权威的星型拓扑，最多 8 人、2~6 支队伍
 - **运行依赖**：浏览器端零依赖；联机/静态服务只需 Python 3
@@ -22,7 +22,7 @@
 | --- | --- |
 | ![船坞](docs/screenshots/builder.png) | ![战斗画面](docs/screenshots/battle.png) |
 
-> 头图（主菜单，含中文名「钢铁怒海」）与以上截图均由当前 v1.29 源码实机截取；`test/shots/` 中的其他历史测试截图不入库。
+> 头图（主菜单，含中文名「钢铁怒海」）与以上截图均由当前 v0.1.0 源码实机截取；`test/shots/` 中的其他历史测试截图不入库。
 
 ## 目录
 
@@ -219,8 +219,8 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 
 ### 运行方式
 
-- 纯静态前端：`index.html` 加载 `css/style.css?v=29` 与 `js/main.js?v=29`，JS 全部用原生 ES Module 相互 import，**没有打包、转译或构建步骤**。
-- 模块之间用 `?v=29` 查询串做缓存刷新（与版本号同步）；`server.py` 返回 `Cache-Control: no-store`。
+- 纯静态前端：`index.html` 加载 `css/style.css?v=0.1.0` 与 `js/main.js?v=0.1.0`，JS 全部用原生 ES Module 相互 import，**没有打包、转译或构建步骤**。
+- 模块之间用 `?v=0.1.0` 查询串做缓存刷新（与版本号同步）；`server.py` 返回 `Cache-Control: no-store`。
 - `window.__app` 暴露了应用对象（`updateMenu`、`startBattle`、`battle` 等），测试脚本依赖它。
 
 ### 主要模块分工
@@ -328,7 +328,7 @@ node sim.mjs                   # 无渲染手动步进 150 秒多舰交火模拟
 
 ## 已知事项
 
-- 版本号 `v1.29` 同时出现在 `index.html`、`js/main.js`（`app.version`）与 HUD 中；所有模块的 import 使用 `?v=29`，升级版本时需一并修改。
+- 版本号 `v0.1.0` 同时出现在 `index.html`、`js/main.js`（`app.version`）与 HUD 中；所有模块的 import 使用 `?v=0.1.0`，升级版本时需一并修改。
 - 外层目录 `boat/boat/` 比项目根多嵌套了一层；`test/test/shots/` 里是早先运行时留下的重复截图。
 - 英文名统一为 **Iron Sea**（中文名仍为「钢铁怒海」）。联机探活 `/api/ping` 的 `app` 字段为 `iron-sea-signal`；存档导出文件的 `app` 字段为 `iron-sea-saves`（导入时不校验该字段）。
 - 联机依赖局域网内主机候选直连（`iceServers: []`），跨 NAT / 跨公网不在当前设计范围内。

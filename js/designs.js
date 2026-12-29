@@ -1,6 +1,6 @@
 // 预设战舰 / AI 战舰生成器
-import { ShipData, fullStats } from './shipdata.js?v=29';
-import { blockSize, blockDims, defaultAmmo } from './data.js?v=29';
+import { ShipData, fullStats } from './shipdata.js?v=0.1.0';
+import { blockSize, blockDims, defaultAmmo } from './data.js?v=0.1.0';
 
 function mulberry32(a) {
   return function () {

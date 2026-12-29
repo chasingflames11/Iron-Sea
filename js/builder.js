@@ -1,10 +1,10 @@
 // 船坞：方块搭建、实时性能预测、模板/模板参数、保存
 import * as THREE from '../lib/three.module.js';
-import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT } from './data.js?v=29';
-import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf } from './shipdata.js?v=29';
-import { buildBlock, BlockBatch } from './models.js?v=29';
-import { createOcean, createSky } from './naval.js?v=29';
-import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=29';
+import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT } from './data.js?v=0.1.0';
+import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf } from './shipdata.js?v=0.1.0';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.0';
+import { createOcean, createSky } from './naval.js?v=0.1.0';
+import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.0';
 
 const $ = id => document.getElementById(id);
 const hex = c => '#' + c.toString(16).padStart(6, '0');

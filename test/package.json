@@ -1,14 +1,14 @@
 {
-  "name": "test",
-  "version": "1.0.0",
-  "description": "",
+  "name": "iron-sea-tests",
+  "version": "0.1.0",
+  "description": "Iron Sea（钢铁怒海）Puppeteer 端到端测试与模拟脚本",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "dependencies": {
     "puppeteer-core": "^26.3.0"
   }

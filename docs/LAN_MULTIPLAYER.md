@@ -1,6 +1,6 @@
 # 《钢铁怒海》（Iron Sea）局域网联机原理与协议详解
 
-本文基于当前源码（v1.29）逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
+本文基于当前源码（v0.1.0）逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
 
 1. 多个玩家是怎么被凑到一个房间、并建立直连的；
 2. 所有人的行动（驾驶、瞄准、开火、损管、舰载机……）是怎么同步给其他人的；
@@ -615,7 +615,7 @@ if (contactT <= 0) { contactT = 0.12; g.refreshContacts(); }  // 雷达接触每
 
 ---
 
-## 7. 源码索引（行号为当前 v1.29 源码）
+## 7. 源码索引（行号为当前 v0.1.0 源码）
 
 | 主题 | 位置 |
 | --- | --- |
@@ -639,4 +639,4 @@ if (contactT <= 0) { contactT = 0.12; g.refreshContacts(); }  // 雷达接触每
 
 ---
 
-*本文档基于源码静态分析整理（v1.29），如代码变更请以实际实现为准。*
+*本文档基于源码静态分析整理（v0.1.0），如代码变更请以实际实现为准。*

@@ -1,4 +1,4 @@
-// 船坞存档跨来源 / 联机服务器地址 / 导入导出测试（boat v1.29）
+// 船坞存档跨来源 / 联机服务器地址 / 导入导出测试（boat v0.1.0）
 // 场景：房主与客机各自用「自己原来的本地地址」打开页面（两个端口 = 两个来源，各自有本地船坞存档），
 // 1) 首页与联机弹窗里原本的本地存档照常可见；联机弹窗填房主信令地址 127.0.0.1:8765 后连上（跨来源 CORS）。
 // 2) 主菜单单个导出 / 全部导出 → 新来源页面通过 UI 导入 → 存档出现在列表与出战战舰下拉；重复导入跳过、重名不同内容自动改名。
@@ -56,8 +56,8 @@ const visible = (page, sel) => page.evaluate((s) => {
 
 // 两艘轻量测试舰（均不沉）：base 舰 10×5；多 1 门炮 / 多 2 门炮（船坞存档用）
 const buildFn = async (kind) => {
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=29');
-  const store = await import('./js/store.js?v=29');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.0');
+  const store = await import('./js/store.js?v=0.1.0');
   const mk = () => {
     const sd = new ShipData();
     const L = 10, W = 5;
@@ -217,7 +217,7 @@ try {
   await installDlHook(G);
   await G.evaluate(() => { const s = document.getElementById('lan-ship-select'); return s; });
   const guestExport = await G.evaluate(async () => {
-    const store = await import('./js/store.js?v=29');
+    const store = await import('./js/store.js?v=0.1.0');
     return store.exportData(['客机本地船']);
   });
   // 主菜单导出 UI 在客机也测一下（下载 hook）

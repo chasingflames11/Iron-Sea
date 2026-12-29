@@ -26,10 +26,10 @@ await sleep(1000);
 const res = await page.evaluate(async () => {
   window.alert = () => { };
   const app = window.__app;
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=29');
-  const { Battle } = await import('./js/game.js?v=29');
-  const { launchMissile } = await import('./js/weaponsys.js?v=29');
-  const { updateAutoFire, isAutoActive } = await import('./js/autofire.js?v=29');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.0');
+  const { Battle } = await import('./js/game.js?v=0.1.0');
+  const { launchMissile } = await import('./js/weaponsys.js?v=0.1.0');
+  const { updateAutoFire, isAutoActive } = await import('./js/autofire.js?v=0.1.0');
 
   const makeShip = (name, extras) => {
     const sd = new ShipData();

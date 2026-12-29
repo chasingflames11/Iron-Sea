@@ -3,11 +3,11 @@
 // 主机跑完整物理/武器/毁伤/舰载机模拟（其余玩家的战舰由主机按各自客机发来的输入驱动），
 // 客机不发物理，只发输入/指令 + 接收快照并做关键帧插值渲染，保证本端动画流畅。
 import * as THREE from '../lib/three.module.js';
-import { clamp, angDiff } from './naval.js?v=29';
-import { launchMissile } from './weaponsys.js?v=29';
-import { updateAutoFire } from './autofire.js?v=29';
-import { Fighter } from './air.js?v=29';
-import { teamName } from './teams.js?v=29';
+import { clamp, angDiff } from './naval.js?v=0.1.0';
+import { launchMissile } from './weaponsys.js?v=0.1.0';
+import { updateAutoFire } from './autofire.js?v=0.1.0';
+import { Fighter } from './air.js?v=0.1.0';
+import { teamName } from './teams.js?v=0.1.0';
 
 // 等待 ICE 候选收集完成（纯主机候选，通常几百毫秒内结束）
 function waitIce(pc, ms = 2400) {
