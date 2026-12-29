@@ -1,0 +1,850 @@
+// 战斗中的军舰：方块级毁伤、真实浮力/进水/倾覆、动力、武器实时状态
+import * as THREE from '../lib/three.module.js';
+import { TT, blockSize, blockDims, blockStrength, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=29';
+import { fullStats, computeStats, computePropulsion, propWeights } from './shipdata.js?v=29';
+import { buildBlock, BlockBatch } from './models.js?v=29';
+import { waveHeight, clamp, angDiff } from './naval.js?v=29';
+
+function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
+const STEEL_D = 7.85, SEA = 1.025;
+
+export class Warship {
+  constructor(game, sd, opts = {}) {
+    this.game = game;
+    this.id = opts.id ?? ('s' + Math.random().toString(36).slice(2, 8));
+    this.name = opts.name || '未命名';
+    this.isPlayer = !!opts.isPlayer;
+    this.isGuest = !!opts.isGuest; // 联机客机方战舰：由主机权威模拟，本端按快照渲染
+    this.isWarship = true;
+    this.team = opts.team ?? 0;
+    this.gunControl = new Map(); // 旋转武器操控状态: id -> {firing:boolean}
+    this.isAI = false;
+    this.totalThrustW = 0; this.totalTurnW = 0;
+    this.ciwsFiredThisFrame = false;
+    this.aiGuns = null;
+    this.baseSd = sd.clone();
+    this.x = opts.x ?? 0; this.z = opts.z ?? 0; this.heading = opts.heading ?? 0;
+    this.speed = 0; this.turnRate = 0;
+    this.alive = true; this.status = 'ok'; // ok / sinking / dead
+    this.roll = 0; this.pitch = 0; this.rollVel = 0; this.pitchVel = 0;
+    this.quads = [0, 0, 0, 0]; // 进水量（等效排水体积 m³）：0 艏(+x) 1 右(+z) 2 艉(-x) 3 左(-z)
+    this.extraCells = 0; // 进水体积（m³）
+    this.floodRate = 0; this.floodSpeed = 0;
+    this.pumpRate = 0; this.pumpLeft = 0;
+    this.sunkTimer = 0;
+    this.killer = null;
+    this.throttle = 0; this.steer = 0;
+    this.sinking = false;
+    this.smokeTimer = 0;
+    this.ai = null;
+    this.lastHitBy = null;
+    this.ctrlState = new Map();
+    this.hitFlash = 0;
+    this.lostCells = 0; this.lostWet = 0;
+    this.inertiaX = 0.2; this.inertiaZ = 0.6;
+    this.velSX = 0; this.velSZ = 0;
+    this.build();
+    this.game.scene.add(this.group);
+  }
+
+  build() {
+    const st = this.stats0 = fullStats(this.baseSd);
+    this.group = new THREE.Group(); this.group.name = this.name;
+    this.body = new THREE.Group(); this.group.add(this.body);
+    this.origin = { x: st.com.x, y: st.com.y, z: st.com.z };
+    this.local = new THREE.Group();
+    // 注意：方块坐标在 createBlock 里已按重心 com 居中（grid - com），local 不能再整体平移 -com，
+    // 否则重心偏移被减两次：整船会被额外按进水里约 com.y 米（表现为只剩桅杆/雷达露出水面），
+    // 同时命中检测与武器发射点也会相对模型错位 com。local 必须保持零偏移。
+    this.body.add(this.local);
+    this.batch = new BlockBatch(this.local, { edges: true }); // 结构方块合批渲染
+    this.minX = st.minX - st.com.x; this.maxX = st.maxX - st.com.x;
+    this.minY = st.minY - st.com.y; this.maxY = st.maxY - st.com.y;
+    this.minZ = st.minZ - st.com.z; this.maxZ = st.maxZ - st.com.z;
+    this.L = st.maxX - st.minX; this.W = st.maxZ - st.minZ; this.H = st.maxY - st.minY;
+    this.wlRel = st.waterlineY - st.com.y;
+    this.wetCells = 0; this.totalCells = 0;
+    this.blocks = [];
+    for (const b of this.baseSd.blocks) {
+      const wb = this.createBlock(b);
+      this.blocks.push(wb);
+    }
+    this.cellMap = new Map();
+    for (const wb of this.blocks) for (const c of wb.cells) this.cellMap.set(c[0] + ',' + c[1] + ',' + c[2], wb);
+    // 动力来源（涡轮机）总功率：全部被毁 → 失去动力（thrustRatio/turnWeightRatio 归零）
+    this.engineTotalPower = 0;
+    for (const wb of this.blocks) if (wb.type === 'turbine') this.engineTotalPower += (wb.params.power ?? 250);
+    // 空心舱室运行时状态：被击穿的舱室按破口面积与水头灌水；未击穿的舱室保持气密提供浮力
+    this.airComps = [];
+    this.airMap = new Map();
+    this.airTotal = 0;
+    for (let i = 0; i < (st.airComps ? st.airComps.length : 0); i++) {
+      const sc = st.airComps[i];
+      const comp = {
+        idx: i, vol: sc.vol, cx: sc.cx, cy: sc.cy, cz: sc.cz,
+        cells: sc.cells, breached: false, openings: [], flooded: 0, rate: 0,
+      };
+      comp._openKeys = new Set();
+      this.airComps.push(comp);
+      this.airTotal += sc.vol;
+      for (const c of sc.cells) this.airMap.set(c[0] + ',' + c[1] + ',' + c[2], comp);
+    }
+    // 统计初始水线以下方块（进水体积预算）与初始总浮力
+    const cap = new Map();
+    for (const b of this.blocks) {
+      this.totalCells += b.cells.length;
+      for (const c of b.cells) if (c[1] + 0.5 < st.waterlineY + 1e-6) this.wetCells++;
+      const s = b.size;
+      const cTake = s[0] * s[1] * s[2] * (1 - TT[b.type].density / STEEL_D) * SEA;
+      for (let dy = 0; dy < s[1]; dy++) cap.set(b.y + dy, (cap.get(b.y + dy) || 0) + cTake / s[1]);
+    }
+    const keys = [...cap.keys()].sort((a, b) => a - b);
+    this.floodBudget = Math.min(st.weight * 1.0, st.wetCells * 0.95 + 4);
+    // 初始转弯惯性（每秒角速度）
+    this.inertiaX = Math.max(0.05, st.turn); // 暂存
+    this.inertiaZ = 0;
+    this.tmpV = new THREE.Vector3();
+    this.pos = new THREE.Vector3(this.x, 0, this.z);
+    this.syncWorld(0);
+  }
+
+  createBlock(b) {
+    const dir = b.dir || 0;
+    const s = blockDims(b.type, dir);
+    const cx = b.x + s[0] / 2 - this.origin.x;
+    const cy = b.y + s[1] / 2 - this.origin.y;
+    const cz = b.z + s[2] / 2 - this.origin.z;
+    let g = null, meta = {};
+    if (TT[b.type].cat === 'structure') {
+      // 结构方块走合批渲染：不建独立模型，只登记到 InstancedMesh
+      this.batch.set(b.id, b.type, cx, cy, cz, s[0], s[1], s[2], blockModelRotY(dir));
+    } else {
+      g = buildBlock(b.type, b.params);
+      g.position.set(cx, cy, cz);
+      g.rotation.y = blockModelRotY(dir);
+      this.local.add(g);
+      meta = g.userData.meta;
+    }
+    const wb = {
+      id: b.id, type: b.type, x: b.x, y: b.y, z: b.z, dir, params: { ...b.params },
+      size: s, local: g, lx: cx, ly: cy, lz: cz, alive: true,
+      hp: blockStrength(b.type, b.params), maxHp: blockStrength(b.type, b.params),
+      meta, cd: 0,
+      ammo: (TT[b.type].cat === 'weapon' || TT[b.type].cat === 'ammo') ? (b.ammo?.[b.type] ?? defaultAmmo(b.type, b.params)) : 0,
+      cells: [], tubeIdx: 0, ciwsTarget: null, ciwsTimer: 0, ciwsBurst: 0, rocketIdx: 0,
+      isNew: false, autoOn: true, // 玩家武器：自动射击默认开启（见 autofire.js / game.js 武器栏）
+    };
+    for (let dx = 0; dx < s[0]; dx++) for (let dy = 0; dy < s[1]; dy++) for (let dz = 0; dz < s[2]; dz++) wb.cells.push([wb.x + dx, wb.y + dy, wb.z + dz]);
+    const pw = propWeights(wb, this.stats0);
+    wb.thrustW = pw.thrust; wb.turnW = pw.turn;
+    this.totalThrustW += pw.thrust; this.totalTurnW += pw.turn;
+    return wb;
+  }
+
+  // 战斗中应急添加方块（损管维修）
+  addCell(type, gx, gy, gz) {
+    const s = blockSize(type);
+    // 检测冲突
+    for (const wb of this.blocks) {
+      if (!wb.alive) continue;
+      for (const c of wb.cells) for (let dx = 0; dx < s[0]; dx++) for (let dy = 0; dy < s[1]; dy++) for (let dz = 0; dz < s[2]; dz++) {
+        if (c[0] === gx + dx && c[1] === gy + dy && c[2] === gz + dz) return null;
+      }
+    }
+    const params = {}; // 参数默认
+    const bObj = { id: 1e6 + this.blocks.length, type, x: gx, y: gy, z: gz, params, ammo: {} };
+    for (const [k, v] of Object.entries(defaultAmmo(type, {}))) bObj.ammo = { [type]: v };
+    const wb = this.createBlock(bObj);
+    wb.isNew = true;
+    wb.origCells = wb.cells.map(c => [...c]);
+    this.blocks.push(wb);
+    this.totalCells += wb.cells.length;
+    for (const c of wb.cells) { if (c[1] + 0.5 < this.stats0.waterlineY) this.wetCells++; }
+    // 移除该位置的“进水空洞”
+    this.repairCells(wb.cells);
+    return wb;
+  }
+  repairCells(cells) {
+    // 若该格之前是毁坏格（进水），把对应的进水体积去掉
+    this._sealCells(cells);
+    for (const c of cells) {
+      const key = c[0] + ',' + c[1] + ',' + c[2];
+      const lost = this.lostMap?.get(key);
+      if (lost !== undefined) {
+        const vol = Math.min(this.extraCells, 0.95);
+        this._drainWater(vol);
+        this.lostMap.delete(key);
+        this.lostCells = Math.max(0, this.lostCells - 1);
+        this._removedFlood ? 0 : 0;
+        this.floodingAdjust?.(-vol);
+      }
+    }
+  }
+
+  // 损管：修复一个被毁的原始方块（返回是否成功）
+  repairOne() {
+    const cands = this.blocks.filter(b => !b.alive && !b.isNew);
+    if (!cands.length) return false;
+    // 优先修复水线以下、价值高（武器/动力）的方块
+    const wetY = this.stats0.waterlineY;
+    const score = b => (b.type === 'pump' ? 5 : (TT[b.type].cat !== 'structure' ? 3 : 1)) + (b.y + b.size[1] / 2 < wetY ? 2 : 0);
+    cands.sort((a, b) => score(b) - score(a));
+    const b = cands[0];
+    if (TT[b.type].cat === 'structure') {
+      this.batch.set(b.id, b.type, b.lx, b.ly, b.lz, b.size[0], b.size[1], b.size[2], blockModelRotY(b.dir || 0));
+      b.local = null; b.meta = {};
+    } else {
+      const g = buildBlock(b.type, b.params);
+      g.position.set(b.lx, b.ly, b.lz);
+      g.rotation.y = blockModelRotY(b.dir || 0);
+      this.local.add(g);
+      b.local = g; b.meta = g.userData.meta;
+    }
+    b.alive = true; b.hp = b.maxHp; b.cd = 0;
+    if (this.cellMap) for (const c of b.cells) this.cellMap.set(c[0] + ',' + c[1] + ',' + c[2], b);
+    b.ammo = (TT[b.type].cat === 'weapon' || TT[b.type].cat === 'ammo') ? Math.max(1, Math.round(defaultAmmo(b.type, b.params) * 0.6)) : 0;
+    this.lostCells = Math.max(0, this.lostCells - 1);
+    // 清掉该格的缺口记录
+    let wet = 0;
+    for (const c of b.cells) {
+      if (this.lostMap) this.lostMap.delete(c[0] + ',' + c[1] + ',' + c[2]);
+      if (c[1] + 0.5 < wetY) { wet++; this.lostWet = Math.max(0, this.lostWet - 1); }
+    }
+    // 封住这些格上的舱室破口，排出部分进水
+    this._sealCells(b.cells);
+    const relief = Math.min(this.extraCells, 2.0 + wet * 1.6);
+    this._drainWater(relief);
+    this.floodRate = Math.max(0, this.floodRate - wet * 0.62);
+    this.checkSunk();
+    if (this.quadW) for (let i = 0; i < 4; i++) this.quadW[i] *= 0.86;
+    this.checkSunk();
+    return true;
+  }
+
+  // 当前浮力/进水（用于 HUD）
+  floodRatio() { if (this._netFlood != null) return clamp(this._netFlood, 0, 1); return clamp(this.extraCells / Math.max(1, this.extraMax()), 0, 1); }
+  // 每秒进水量显示（净）
+  netFloodRate() { return Math.max(0, Math.min(this.floodCapRate(), this.floodRate) - this.pumpPower()); }
+
+  get radarRange() { let r = 0; for (const b of this.blocks) if (b.alive && b.type === 'radar') r = Math.max(r, b.params.range ?? 900); return r; }
+  get hasRadar() { return this.blocks.some(b => b.alive && b.type === 'radar'); }
+  aliveWeapons() { return this.blocks.filter(b => b.alive && TT[b.type].cat === 'weapon'); }
+  damageRatio() { return this.totalCells > 0 ? this.lostCells / this.totalCells : 0; }
+
+  // 存活动力来源（涡轮机）功率比例：损坏后按损失比例掉推力；全部损坏 → 0（失去动力）
+  enginePowerAlive() {
+    let p = 0;
+    for (const b of this.blocks) if (b.alive && b.type === 'turbine') p += (b.params.power ?? 250);
+    return p;
+  }
+  engineRatio() {
+    if (!(this.engineTotalPower > 0)) return 1;
+    return clamp(this.enginePowerAlive() / this.engineTotalPower, 0, 1);
+  }
+  // 当前推进 / 转向 / 速度（考虑动力块毁伤 与 动力来源损坏）
+  thrustRatio() {
+    if (this.totalThrustW <= 0) return 0;
+    let alive = 0;
+    for (const b of this.blocks) if (b.alive) alive += b.thrustW;
+    return clamp(alive / this.totalThrustW, 0, 1) * this.engineRatio();
+  }
+  turnWeightRatio() {
+    if (this.totalTurnW <= 0) return 0;
+    let alive = 0;
+    for (const b of this.blocks) if (b.alive) alive += b.turnW;
+    return clamp(alive / this.totalTurnW, 0, 1) * this.engineRatio();
+  }
+  maxSpeedNow() { return this.stats0.speed * this.thrustRatio(); }
+
+  // 当前浮力余量（吨）：<0 表示超载将沉
+  freeBuoyancy() {
+    // 初始浮力 = 重量；下沉深度 d 后新增浮力 ≈ d/L_w * 排水量
+    const st = this.stats0;
+    const wl = st.waterlineY;
+    const lwl = Math.max(2, st.subLen + (st.draft > 0 ? 1 : 0));
+    // 每单位下沉新增排水量 ≈ 重量 / 水下高度（近似）
+    const sub = Math.max(1, wl - st.minY);
+    const reserve = (st.maxY - wl) * (st.weight / sub);
+    return reserve;
+  }
+
+  extraMax() { return Math.max(20, this.stats0.weight * 0.45, this.airTotal || 0); }
+  floodCapRate() { return Math.max(2, this.stats0.weight * 0.022); }
+  pumpPower() { let p = 0; for (const b of this.blocks) if (b.alive && b.type === 'pump') p += (b.params.rate ?? 3); return p; }
+
+  // 水线面面积（m²）：≈ 排水体积 / 吃水。进水量每增加 1m³，船体额外下沉 1/A 米
+  waterplaneArea() {
+    const st = this.stats0;
+    const subVol = Math.max(1, st.weight / SEA);
+    const draft = Math.max(0.4, st.draft || 0.4);
+    return Math.max(6, subVol / draft);
+  }
+  // 当前进水导致的下沉深度（m）：空心/实心船体统一按“进水量/水线面面积”物理下沉
+  sinkDepth() { return this.extraCells / Math.max(6, this.waterplaneArea()); }
+  // 显示/命中共用的下沉量：正在沉没时叠加沉没动画
+  displaySinkY() {
+    if (this.sinking) { const t = this.sunkTimer; return (this.sunkBase || 0) + t * t * 0.5 + t * 1.0; }
+    return this.sinkDepth();
+  }
+  // 偏侧进水 → 倾斜权重（象限：0 艏 1 右 2 艉 3 左）
+  _quadAdd(x, z, amount) {
+    if (!(amount > 0)) return;
+    const st = this.stats0;
+    if (!this.quadW) this.quadW = [0, 0, 0, 0];
+    this.quadW[(x ?? st.com.x) >= st.com.x ? 0 : 2] += amount;
+    this.quadW[(z ?? st.com.z) >= st.com.z ? 1 : 3] += amount;
+  }
+  // 排水：减少总进水量，并按比例回退各舱室进水量/倾斜权重
+  _drainWater(vol) {
+    if (!(vol > 0) || this.extraCells <= 0) return 0;
+    const before = this.extraCells;
+    const take = Math.min(before, vol);
+    this.extraCells = before - take;
+    const frac = take / before;
+    if (this.airComps) for (const c of this.airComps) if (c.flooded > 0) c.flooded = Math.max(0, c.flooded * (1 - frac));
+    if (this.quadW) { const f = Math.max(0, 1 - frac); for (let i = 0; i < 4; i++) this.quadW[i] *= f; }
+    return take;
+  }
+  // 修补/加装方块时封住该格上的舱室破口
+  _sealCells(cells) {
+    if (!this.airComps || !this.airComps.length) return;
+    const keys = new Set();
+    for (const c of cells) keys.add(c[0] + ',' + c[1] + ',' + c[2]);
+    for (const comp of this.airComps) {
+      if (!comp.openings.length) continue;
+      comp.openings = comp.openings.filter(o => {
+        const ck = o.key.slice(0, o.key.indexOf('#'));
+        if (keys.has(ck)) { comp._openKeys.delete(o.key); return false; }
+        return true;
+      });
+      if (!comp.openings.length) { comp.breached = false; comp.rate = 0; }
+    }
+  }
+
+  // 命中测试：把世界坐标（及线段）转到船体局部后，按网格单元查表
+  cellAtLocal(lp) {
+    const gx = Math.floor(lp.x + this.origin.x), gy = Math.floor(lp.y + this.origin.y), gz = Math.floor(lp.z + this.origin.z);
+    return this.cellMap.get(gx + ',' + gy + ',' + gz) || null;
+  }
+  hitTest(worldPos, segA, segB) {
+    const invBody = this._invM || (this._invM = new THREE.Matrix4());
+    invBody.copy(this.body.matrixWorld).invert();
+    const pb = this._hitB || (this._hitB = new THREE.Vector3());
+    pb.copy(worldPos).applyMatrix4(invBody);
+    // 粗筛：整船包围球
+    const rr = Math.max(Math.abs(this.maxX), Math.abs(this.minX), Math.abs(this.maxZ), Math.abs(this.minZ)) + 3;
+    const bx = pb.x, by = pb.y, bz = pb.z;
+    if (segA && segB) {
+      // 线段采样（沿局部坐标，步长 0.25m）
+      const a = this._hitA || (this._hitA = new THREE.Vector3());
+      const b = this._hitC || (this._hitC = new THREE.Vector3());
+      a.copy(segA).applyMatrix4(invBody); b.copy(segB).applyMatrix4(invBody);
+      const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+      const len = Math.hypot(abx, aby, abz);
+      const n = Math.max(1, Math.ceil(len / 0.25));
+      const q = this._hitQ || (this._hitQ = new THREE.Vector3());
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        q.set(a.x + abx * t, a.y + aby * t, a.z + abz * t);
+        if (Math.abs(q.x) > rr || Math.abs(q.z) > rr || q.y > this.maxY + 2 || q.y < this.minY - 2) continue;
+        const wb = this.cellAtLocal(q);
+        if (wb && wb.alive) {
+          return { block: wb, localPoint: q.clone(), point: q.clone().applyMatrix4(this.body.matrixWorld) };
+        }
+      }
+      return null;
+    }
+    if (Math.abs(bx) > rr || Math.abs(bz) > rr || by > this.maxY + 1 || by < this.minY - 1) return null;
+    // 单点：邻近 3×3×3 容差检索
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const wb = this.cellMap.get((Math.floor(pb.x + this.origin.x) + dx) + ',' + (Math.floor(pb.y + this.origin.y) + dy) + ',' + (Math.floor(pb.z + this.origin.z) + dz));
+      if (wb && wb.alive) return { block: wb, localPoint: pb.clone(), point: worldPos.clone() };
+    }
+    return null;
+  }
+
+  takeHit(worldPos, dmg, opts = {}) {
+    if (!this.alive) return { hit: false };
+    if (opts.killer && this.isPlayer) this.lastHitBy = opts.killer;
+    let res = opts.block ? { block: opts.block, localPoint: new THREE.Vector3(opts.block.lx, opts.block.ly, opts.block.lz) } : this.hitTest(worldPos, opts.segA, opts.segB);
+    if (!res && opts.prox > 0) {
+      // 近失弹：弹着点非常靠近船体时仍然造成伤害
+      const inv = new THREE.Matrix4().copy(this.body.matrixWorld).invert();
+      const lp0 = worldPos.clone().applyMatrix4(inv);
+      let best = null, bd = 1e9;
+      for (const o of this.blocks) {
+        if (!o.alive) continue;
+        const dx = Math.max(0, Math.abs(lp0.x - o.lx) - o.size[0] / 2);
+        const dy = Math.max(0, Math.abs(lp0.y - o.ly) - o.size[1] / 2);
+        const dz = Math.max(0, Math.abs(lp0.z - o.lz) - o.size[2] / 2);
+        const d = Math.hypot(dx, dy, dz);
+        if (d < bd) { bd = d; best = o; }
+      }
+      if (best && bd <= opts.prox) res = { block: best, localPoint: lp0 };
+    }
+    if (!res) return { hit: false };
+    const lp = res.localPoint;
+    const hitW = (res.point || worldPos).clone();
+    this.hitFlash = 0.15;
+    // 被命中时的镜头震动（玩家舰只与非玩家舰附近的爆炸都震）
+    if (this.game.shakeAt) this.game.shakeAt(hitW, Math.min(0.75, (this.isPlayer ? 0.16 : 0.05) + dmg / 1400 + (opts.big ? 0.2 : 0)));
+    if (opts.radius > 0) {
+      // 范围伤害以被命中方块的包围盒中心为爆心：高层大块（如 1×3×1 雷达桅、2×2×2 炮塔）即便弹着在顶端/边角，
+      // 爆炸冲击也应覆盖其整块结构及其下方甲板，而不是从尖端向下差一点够不到
+      const bp = this._hitBP || (this._hitBP = new THREE.Vector3());
+      bp.set(res.block.lx, res.block.ly, res.block.lz);
+      this.blastDamage(bp, dmg, opts.radius, opts);
+    } else this.damageBlock(res.block, dmg, opts);
+    this.checkSunk(opts.killer);
+    return { hit: true, point: hitW, block: res.block };
+  }
+
+  // 爆炸范围伤害：对爆炸点 radius（米）内所有方块按“包围盒最近距离”衰减造成伤害
+  // 由近到远结算，近处先被摧毁；逐块不单独播放爆炸特效（由武器统一播一次大爆炸）
+  blastDamage(lp, dmg, radius, opts = {}) {
+    const fall = opts.falloff ?? 0.6;
+    const o2 = { ...opts, silent: true, blast: true, prox: 0, segA: undefined, segB: undefined };
+    const list = [];
+    for (const o of this.blocks) {
+      if (!o.alive) continue;
+      const dx = Math.max(0, Math.abs(lp.x - o.lx) - o.size[0] / 2);
+      const dy = Math.max(0, Math.abs(lp.y - o.ly) - o.size[1] / 2);
+      const dz = Math.max(0, Math.abs(lp.z - o.lz) - o.size[2] / 2);
+      const d = Math.hypot(dx, dy, dz);
+      if (d <= radius) list.push([d, o]);
+    }
+    list.sort((a, b) => a[0] - b[0]);
+    for (const [d, o] of list) {
+      if (!o.alive) continue;
+      const k = Math.max(0.12, 1 - fall * (d / radius));
+      this.damageBlock(o, dmg * k, o2);
+    }
+  }
+
+  damageBlock(b, dmg, opts = {}) {
+    if (!b.alive || this.status === 'dead') return false;
+    b.hp -= dmg;
+    if (b.hp <= 0) { this.destroyBlock(b, opts); return true; }
+    return false;
+  }
+
+  destroyBlock(b, opts = {}) {
+    if (!b.alive) return;
+    b.alive = false; b.hp = 0;
+    const wp = this.tmpV.set(b.lx, b.ly, b.lz).applyMatrix4(this.body.matrixWorld).clone();
+    if (this.game.effects && !opts.silent) {
+      this.game.effects.explosion(wp, Math.min(1.8, 0.6 + b.cells.length * 0.28), { color: opts.big ? 0xffb040 : 0xff8a2a, water: false });
+      this.game.shakeAt?.(wp, opts.big ? 0.3 : 0.1);
+    }
+    if (this.game.sfx && !opts.silent) this.game.sfx.explosion(wp, 1 + (opts.big ? 1.3 : 0));
+    if (b.local && b.local.parent) b.local.parent.remove(b.local);
+    else if (!b.local) this.batch.remove(b.id);
+    if (this.cellMap) for (const c of b.cells) this.cellMap.delete(c[0] + ',' + c[1] + ',' + c[2]);
+    // 被移除的块若是后来应急添加的（不计入丢失）
+    if (!b.isNew) {
+      this.lostCells += 1;
+      if (!this.lostMap) this.lostMap = new Map();
+      for (const c of b.cells) this.lostMap.set(c[0] + ',' + c[1] + ',' + c[2], 1);
+    }
+    // 进水：水线以下方块被毁 -> 所在位置成为缺口
+    for (const c of b.cells) {
+      const underWl = c[1] + 0.5 < this.stats0.waterlineY;
+      // 空心船体：被毁格若紧贴封闭空气舱室，就在该舱室上开了破口 → 只标记舱室进水
+      // （灌水速率按破口面积/水头由 step() 的舱室进水逻辑计算；水线以上的破口暂不进，随下沉/倾斜淹没后才开始灌）
+      let hitAir = false;
+      if (this.airMap.size) {
+        const ck = c[0] + ',' + c[1] + ',' + c[2];
+        for (let d = 0; d < 6; d++) {
+          const nx = c[0] + (d === 0 ? 1 : d === 1 ? -1 : 0);
+          const ny = c[1] + (d === 2 ? 1 : d === 3 ? -1 : 0);
+          const nz = c[2] + (d === 4 ? 1 : d === 5 ? -1 : 0);
+          const comp = this.airMap.get(nx + ',' + ny + ',' + nz);
+          if (!comp) continue;
+          hitAir = true;
+          const key = ck + '#' + comp.idx;
+          if (!comp._openKeys.has(key)) {
+            comp._openKeys.add(key);
+            comp.openings.push({ x: c[0] + 0.5, y: c[1] + 0.5, z: c[2] + 0.5, key });
+            comp.breached = true;
+          }
+        }
+      }
+      if (underWl) {
+        this.lostWet += 1;
+        if (hitAir) {
+          // 破口直接开在舱室上：进水与倾斜由舱室灌水接管（避免基础进水与舱室进水双重计入）
+          const sx = (c[0] + 0.5) - this.origin.x, sz = (c[2] + 0.5) - this.origin.z;
+          if (!this.quadW) this.quadW = [0, 0, 0, 0];
+          const qunit = opts.blast ? 0.018 : 0.08;
+          this.quadW[sx >= 0 ? 0 : 2] += qunit * (sx >= 0 ? 0.75 : 1.15);
+          this.quadW[sz >= 0 ? 1 : 3] += qunit * (sz >= 0 ? 0.75 : 1.15);
+          continue;
+        }
+        const sx = (c[0] + 0.5) - this.origin.x, sz = (c[2] + 0.5) - this.origin.z;
+        const qx = sx >= 0 ? 0 : 2, qz = sz >= 0 ? 1 : 3;
+        // 爆炸撕开多个缺口时单格进水系数较低，避免一两发导弹就灌满整舰
+        this.floodRate = Math.min(this.floodCapRate(), this.floodRate + (opts.blast ? 0.07 : 0.5));
+        // 向破坏处的象限倾斜（爆炸范围摧毁时单格权重降低，避免一轮大爆炸把船直接按倒）
+        if (!this.quadW) this.quadW = [0, 0, 0, 0];
+        const qunit = opts.blast ? 0.045 : 0.24;
+        this.quadW[qx] += qunit * (sx >= 0 ? 0.75 : 1.15);
+        this.quadW[qz] += qunit * (sz >= 0 ? 0.75 : 1.15);
+      }
+    }
+    // 重弹（导弹/鱼雷/深弹/大口径炮）额外进水与倾斜：一次爆炸只计一次，不随摧毁块数叠加
+    if (opts.big && !opts._bigDone) {
+      opts._bigDone = true;
+      // 空心船体的进水主要来自舱室破口，重弹只补少量冲击进水与倾斜
+      const hollow = this.airTotal > 0;
+      this.floodRate = Math.min(this.floodCapRate(), this.floodRate + (hollow ? 0.12 : 0.45));
+      const qx = b.lx >= 0 ? 0 : 2, qz = b.lz >= 0 ? 1 : 3;
+      if (!this.quadW) this.quadW = [0, 0, 0, 0];
+      const qw = hollow ? 0.1 : 0.3;
+      this.quadW[qx] += qw; this.quadW[qz] += qw;
+    }
+    // 连锁
+    if (!opts.chain) {
+      const chain = (delay, type, dmg, r) => this.game.deferred.push({ t: delay, fn: () => {
+        if (this.status === 'dead') return;
+        const aliveB = this.blocks.find(x => x.alive && x.type === type) || b;
+        const p = new THREE.Vector3(aliveB.lx, aliveB.ly, aliveB.lz).applyMatrix4(this.body.matrixWorld);
+        if (type === 'reactor') { this.game.effects.explosion(p, 3.6, { color: 0x77ffbb, core: 0xe8fff2 }); this.game.sfx.explosion(p, 3.4); this.game.shakeAt?.(p, 0.7); }
+        else { this.game.effects.explosion(p, 2.4, { color: 0xffaa44 }); this.game.sfx.explosion(p, 2.2); this.game.shakeAt?.(p, 0.4); }
+        this.takeHit(p, dmg, { radius: r, chain: true, block: aliveB, big: true, killer: opts.killer || this.lastHitBy });
+        if (type !== 'reactor') this.damageBlock(aliveB, dmg * 4, { chain: true, killer: opts.killer });
+      }});
+      if (b.type === 'reactor') chain(0.5 + Math.random() * 0.4, 'reactor', 420, 2.2);
+      else if (b.type === 'boiler') chain(0.3, 'boiler', 150, 1.8);
+      else if ((b.type === 'vls' || b.type === 'sam' || b.type === 'torpedo' || b.type === 'ciws') && Math.random() < 0.28) chain(0.25 + Math.random() * 0.25, b.type, 140, 1.5);
+    }
+  }
+
+  // 当前仍高出水面的存活方块数（水线 = 初始水线 + 进水下沉量）
+  aboveWaterBlocks() {
+    const wl = this.stats0.waterlineY + this.sinkDepth();
+    let n = 0;
+    for (const b of this.blocks) if (b.alive && b.y + b.size[1] > wl + 0.02) n++;
+    return n;
+  }
+  checkSunk(killer) {
+    if (this.sinking || this.status === 'dead') return;
+    const totalValid = this.totalCells;
+    const ratio = this.lostCells / Math.max(1, totalValid);
+    const wetRatio = this.wetCells > 0 ? this.lostWet / this.wetCells : 0;
+    // 严格沉没判定：水线以上（含）存活方块不足 5 个即判定沉没
+    if (ratio >= 0.85 || wetRatio >= 0.75 || this.aboveWaterBlocks() < 5) {
+      this.sinking = true; this.status = 'sinking';
+      this.killer = killer || this.lastHitBy;
+      this.sunkBase = this.sinkDepth();
+      this.game.onShipSinking(this);
+    }
+  }
+  die(reason) {
+    if (this.status === 'dead') return;
+    this.alive = false; this.status = 'dead';
+    this.game.onShipDead(this, reason);
+  }
+
+  // ---------- 武器 ----------
+  ctrl(b) {
+    let c = this.ctrlState.get(b.id);
+    if (!c) { c = { yaw: 0, pitch: 0.02, wantYaw: 0, wantPitch: 0.02 }; this.ctrlState.set(b.id, c); }
+    return c;
+  }
+  // body 局部坐标中的发射点与方向
+  weaponMuzzle(b, c) {
+    switch (b.type) {
+      case 'gun': {
+        const len = b.meta.barrelLen || 1.5, cp = Math.cos(c.pitch);
+        const bx = 0.9, by = -b.size[1] / 2 + 0.62 + 0.42, bz = 0;
+        const pos = new THREE.Vector3(b.lx + bx + Math.cos(c.yaw) * cp * len, b.ly + by + Math.sin(c.pitch) * len, b.lz + bz - Math.sin(c.yaw) * cp * len);
+        return { pos, dir: new THREE.Vector3(Math.cos(c.yaw) * cp, Math.sin(c.pitch), -Math.sin(c.yaw) * cp).normalize() };
+      }
+      case 'rocket': {
+        const len = 1.1, cp = Math.cos(c.pitch);
+        const bx = 0, by = -b.size[1] / 2 + 0.68 + 0.62, bz = 0;
+        return { pos: new THREE.Vector3(b.lx + bx + Math.cos(c.yaw) * cp * len, b.ly + by + Math.sin(c.pitch) * len, b.lz + bz - Math.sin(c.yaw) * cp * len), dir: new THREE.Vector3(Math.cos(c.yaw) * cp, Math.sin(c.pitch), -Math.sin(c.yaw) * cp).normalize() };
+      }
+      case 'ciws': { const m = b.meta.muzzle; return { pos: new THREE.Vector3(b.lx + m.x, b.ly + m.y, b.lz + m.z), dir: new THREE.Vector3(1, 0, 0) }; }
+      case 'aa': {
+        // 防空炮：枢轴位于方块中心 +0.04y（与 models.aa 的 pivot 对应）
+        const len = b.meta.barrelLen || 1.1, cp = Math.cos(c.pitch);
+        const by = 0.04;
+        const pos = new THREE.Vector3(b.lx + Math.cos(c.yaw) * cp * len, b.ly + by + Math.sin(c.pitch) * len, b.lz - Math.sin(c.yaw) * cp * len);
+        return { pos, dir: new THREE.Vector3(Math.cos(c.yaw) * cp, Math.sin(c.pitch), -Math.sin(c.yaw) * cp).normalize() };
+      }
+      case 'torpedo': {
+        const dir = b.dir || 0;
+        const tubes = b.meta.tubes; const t = tubes && tubes.length ? tubes[b.tubeIdx % tubes.length] : b.meta.muzzle;
+        const rp = rotDirVec([t.x, t.y, t.z], dir), rd = blockDirVec(dir);
+        return { pos: new THREE.Vector3(b.lx + rp[0], b.ly + rp[1], b.lz + rp[2]), dir: new THREE.Vector3(rd[0], rd[1], rd[2]) };
+      }
+      case 'sam': return { pos: new THREE.Vector3(b.lx + b.meta.muzzle.x, b.ly + b.meta.muzzle.y, b.lz + b.meta.muzzle.z), dir: b.meta.dir.clone() };
+      case 'vls': return { pos: new THREE.Vector3(b.lx, b.ly + b.size[1] / 2 + 0.1, b.lz), dir: new THREE.Vector3(0, 1, 0) };
+      case 'depth': return { pos: new THREE.Vector3(b.lx + b.meta.muzzle.x, b.ly + b.meta.muzzle.y, b.lz + b.meta.muzzle.z), dir: new THREE.Vector3(-0.75, 0.25, 0).normalize() };
+    }
+    return { pos: new THREE.Vector3(b.lx, b.ly, b.lz), dir: new THREE.Vector3(1, 0, 0) };
+  }
+  muzzleWorld(b, c) {
+    const m = this.weaponMuzzle(b, c);
+    const M = this.body.matrixWorld;
+    const nm = new THREE.Matrix3().setFromMatrix4(M);
+    return { pos: m.pos.applyMatrix4(M), dir: m.dir.applyMatrix3(nm).normalize(), localPos: m.pos, localDir: m.dir };
+  }
+  updateTurrets(dt) {
+    for (const b of this.blocks) {
+      if (!b.alive || !b.meta.rotary) continue;
+      const c = this.ctrl(b);
+      const maxT = (b.meta.traverse || 1.5) * dt;
+      c.yaw += clamp(angDiff(c.yaw, c.wantYaw), -maxT, maxT);
+      c.pitch += clamp(c.wantPitch - c.pitch, -maxT * 0.8, maxT * 0.8);
+      c.pitch = clamp(c.pitch, b.meta.elevRange?.[0] ?? -0.1, b.meta.elevRange?.[1] ?? 0.8);
+      if (b.meta.turret) b.meta.turret.rotation.y = c.yaw;
+      if (b.meta.pivot) b.meta.pivot.rotation.z = c.pitch;
+    }
+  }
+  // 让旋转武器朝向 body 局部中的某点
+  aimTurretAt(b, localTarget) {
+    const c = this.ctrl(b);
+    const bx = b.type === 'gun' ? 0.9 : 0, by = b.type === 'gun' ? 0.42 : 0.62;
+    const dx = localTarget.x - (b.lx + bx), dy = localTarget.y - (b.ly + by), dz = localTarget.z - b.lz;
+    c.wantYaw = Math.atan2(-dz, dx);
+    c.wantPitch = clamp(Math.atan2(dy, Math.hypot(dx, dz)), b.meta.elevRange?.[0] ?? -0.1, b.meta.elevRange?.[1] ?? 0.8);
+  }
+
+  // ---------- 物理 ----------
+  step(dt) {
+    if (this.status === 'dead') return;
+    const st = this.stats0;
+    if (this.sinking) { this.sunkTimer += dt; if (this.sunkTimer > 7.5) this.die('sunk'); return; }
+    const tr = this.thrustRatio();
+    const maxS = st.speed * tr;
+    const wanted = maxS * clamp(this.throttle, -0.45, 1);
+    const m = Math.max(1, st.weight + this.extraCells * SEA);
+    const acc = Math.min(6, (st.thrust * tr / Math.max(60, m)) * 1.6 + 0.25);
+    const dv = wanted - this.speed;
+    this.speed += Math.sign(dv) * Math.min(Math.abs(dv), acc * dt);
+    // 转向
+    const speedFactor = 0.3 + 0.7 * clamp(Math.abs(this.speed) / Math.max(0.5, st.speed), 0, 1);
+    const turnMax = st.turn * this.turnWeightRatio() * (0.5 + 0.5 * tr) * speedFactor;
+    const wantTurn = this.steer * turnMax;
+    this.turnRate += (wantTurn - this.turnRate) * Math.min(1, dt * 3.0);
+    this.heading += this.turnRate * dt;
+    const fx = Math.cos(this.heading), fz = -Math.sin(this.heading);
+    {
+      let nx = this.x + fx * this.speed * dt, nz = this.z + fz * this.speed * dt;
+      // 岛屿/山体阻挡：船体不能驶上山体（搁浅减速）
+      const ih = this.game.islandHeightAt ? this.game.islandHeightAt(nx + fx * this.L * 0.42, nz + fz * this.L * 0.42) : 0;
+      if (ih > 0.4) { this.speed *= Math.max(0, 1 - dt * 6); nx = this.x; nz = this.z; this.grounded = true; }
+      else this.grounded = false;
+      this.x = nx; this.z = nz;
+    }
+    const ka = Math.min(1, dt * 2.5);
+    this.velSX += (fx * this.speed - this.velSX) * ka;
+    this.velSZ += (fz * this.speed - this.velSZ) * ka;
+    // 进水：① 空心船体的封闭舱室——只有被击穿且破口低于当前水面的舱室才灌水；
+    //       破口面积/水头决定流速，水线以上的破口随下沉/倾斜淹没后也会开始灌（渐进进水）。
+    //       ② 其他结构破口——沿用基础 floodRate。排水泵持续排水。
+    const cap = this.extraMax();
+    const sinkNow = this.sinkDepth();
+    const wlBase = st.waterlineY + sinkNow;
+    let compIn = 0;
+    if (this.airComps.length) {
+      for (const c of this.airComps) {
+        if (!c.breached) continue;
+        const remain = c.vol - c.flooded;
+        if (remain <= 1e-3) { c.rate = 0; continue; }
+        let area = 0, head = 0;
+        for (const o of c.openings) {
+          // 破口处的当前局部水位（考虑船体纵倾 pitch 与横倾 roll）
+          const wlAt = wlBase - this.pitch * (o.x - st.com.x) + this.roll * (o.z - st.com.z);
+          const h = wlAt - o.y;
+          if (h > 0.05) { area += 1; head += h; }
+        }
+        if (area <= 0) { c.rate = 0; continue; }
+        head /= area;
+        // 孔口出流 Q ≈ 3.0 × 破口面积 × √水头（m³/s），同时受舱容与全舰进水上限约束
+        c.rate = Math.min(area * 3.0 * Math.sqrt(Math.max(0.2, head)), remain / 0.4);
+        compIn += c.rate;
+      }
+    }
+    const baseIn = Math.min(this.floodRate, this.floodCapRate());
+    const totalCap = Math.max(4, st.weight * 0.055); // 全舰进水速率上限 m³/s
+    const inflow = Math.min(totalCap, baseIn + compIn);
+    const pump = this.pumpPower();
+    const netRate = inflow - pump;
+    if (netRate > 1e-4) {
+      const room = Math.max(0, cap - this.extraCells);
+      const eff = Math.min(1, netRate / Math.max(1e-6, baseIn + compIn || inflow));
+      let added = 0;
+      // 舱室灌水：按各舱流速分配，水只进到该舱室容积为止（隔舱壁挡住的水不会流到别的舱）
+      for (const c of this.airComps) {
+        if (c.rate <= 0 || added >= room) continue;
+        const remain = c.vol - c.flooded;
+        const fill = Math.min(remain, c.rate * eff * dt, room - added);
+        if (fill <= 0) continue;
+        c.flooded += fill; added += fill;
+        // 偏侧舱室进水 → 向该侧倾斜（进水越多倾斜越大）
+        this._quadAdd(c.cx, c.cz, fill * 0.012);
+      }
+      // 基础结构进水（非舱室破口）
+      const baseAdd = Math.min(Math.max(0, room - added), baseIn * eff * dt);
+      if (baseAdd > 0) added += baseAdd;
+      if (added > 0) this.extraCells = Math.min(cap, this.extraCells + added);
+    } else if (netRate < -1e-4 && this.extraCells > 0) {
+      // 排水泵大于进水量：逐步排出积水（舱室进水量同步回退）
+      this._drainWater(-netRate * dt * 0.6);
+    }
+    // 沉没判定：① 浮力耗尽（进水到上限）② 空心船甲板边缘没入水中
+    const submerged = this.floatSubmerged();
+    if (submerged >= 0.97 || this.extraCells >= cap * 0.985) this.triggerSinking();
+    if (!this.sinking && this.airTotal > 0) {
+      const fb = st.freeboard || 0;
+      if (fb > 0.5 && this.sinkDepth() >= fb * 0.92) this.triggerSinking();
+    }
+    if (Math.abs(this.roll) > 1.42) this.triggerSinking();
+  }
+  quadSum() { const q = this.quadW || [0, 0, 0, 0]; return q[0] + q[1] + q[2] + q[3]; }
+  // 当前总下沉比例 0..1（1=完全没入）
+  floatSubmerged() {
+    return clamp(this.extraCells / Math.max(1, this.extraMax()), 0, 1.15);
+  }
+  triggerSinking() {
+    if (this.sinking || this.status === 'dead') return;
+    this.sinking = true; this.status = 'sinking';
+    this.sunkBase = this.sinkDepth();
+    this.sunkRoll = this.roll === 0 ? (Math.random() < 0.5 ? 1 : -1) : Math.sign(this.roll);
+    this.sunkPitch = this.pitch;
+    this.game.onShipSinking(this);
+  }
+  // 浮力/姿态每帧视觉更新
+  update(dt, time) {
+    if (this.batch && this.batch.dirty) this.batch.flush();
+    if (this.status === 'dead') {
+      // 沉没后继续下降
+      this.group.position.y -= dt * 2;
+      this.pos.y = this.group.position.y;
+      return;
+    }
+    const wave = waveHeight(this.x, this.z, time);
+    const st = this.stats0;
+    let yOff = 0;
+    if (this.sinking) {
+      const t = this.sunkTimer;
+      yOff = -(this.sunkBase || 0) - (t * t * 0.5 + t * 1.0);
+      this.roll = lerp(this.roll, (this.sunkRoll ?? 1) * 1.42, dt * 1.4);
+      this.pitch = lerp(this.pitch, clamp((this.sunkPitch ?? 0) + (this.sunkRoll ?? 1) * 0.35, -0.8, 0.8), dt * 1.2);
+    } else if (this.isGuest && this._netFlood != null) {
+      // 联机客机：姿态/进水直接采用主机快照插值结果，不做本地弹簧模拟
+      yOff = -this.sinkDepth();
+    } else {
+      // 姿态来自进水分布（零和）：前/后差值 → 纵倾；右/左差值 → 横倾
+      const q = this.quadW || [0, 0, 0, 0];
+      const sub = this.floatSubmerged(); // 0..1
+      // 稳性折减：船体越宽、重心越低（stability 越高），同样破损下倾斜越小
+      const stabF = 0.42 + 0.58 * clamp(st.stability ?? 0.7, 0, 1);
+      // 进水越多倾斜越明显，但温和增长；且横倾有硬上限，避免少量破损就翻船
+      const scale = (0.35 + sub * 0.95) * stabF;
+      let rollT = clamp((q[1] - q[3]) * 0.28 * scale, -0.95, 0.95);
+      let pitchT = clamp((q[0] - q[2]) * 0.2 * scale, -0.4, 0.4);
+      // 未进水时随重量分布有轻微静态倾角
+      rollT += clamp(st.trimZ * 0.03 * stabF, -0.09, 0.09);
+      pitchT += clamp(st.trimX * 0.028, -0.11, 0.11);
+      // 转弯横倾
+      rollT += clamp(this.turnRate * 0.28 * (this.speed / Math.max(3, st.speed + 0.01)), -0.15, 0.15) * -1;
+      // 波浪
+      rollT += Math.sin(time * 0.9 + this.x * 0.06) * 0.017;
+      pitchT += Math.sin(time * 1.1 + this.z * 0.06) * 0.011;
+      // 接近临界阻尼的回正弹簧：晃动很快收敛，不会越摇越凶
+      const k = 8, c = 5.4;
+      this.rollVel += ((rollT - this.roll) * k - this.rollVel * c) * dt;
+      this.roll += this.rollVel * dt;
+      this.pitchVel += ((pitchT - this.pitch) * k - this.pitchVel * c) * dt;
+      this.pitch += this.pitchVel * dt;
+      // 物理下沉量：进水量 / 水线面面积（空心船体进水越多沉得越深，破口陆续没入水面）
+      yOff = -this.sinkDepth();
+    }
+    // 船体轮廓以水线对齐海面：重心相对水线偏移 wlRel，需反补，否则吃水浅但重心高的船会被整艘按进水里
+    this.pos.set(this.x, wave + yOff - this.wlRel, this.z);
+    this.group.position.copy(this.pos);
+    this.group.rotation.set(0, this.heading, 0);
+    this.body.rotation.set(this.pitch, 0, this.roll, 'YXZ');
+    if (this.batch && this.batch.dirty) this.batch.flush();
+    // 部件动画
+    for (const b of this.blocks) {
+      if (!b.alive) continue;
+      if (b.type === 'radar' && b.meta.dish) b.meta.dish.rotation.y += dt * 2.4;
+      if (b.type === 'propeller' && b.meta.prop) b.meta.prop.rotation.x += dt * (this.speed * 7 + 1);
+      if (b.type === 'ciws' && b.meta.radar) {
+        if (b.ciwsBurst > 0) {
+          b.meta.radar.material.emissiveIntensity = 1.5 + Math.random() * 2.5;
+          if (b.meta.barrels) b.meta.barrels.rotation.x += dt * 42; // 加特林炮管旋转
+        } else b.meta.radar.material.emissiveIntensity *= Math.max(0, 1 - dt * 6);
+      }
+    }
+    // 破损冒烟/起火
+    if (this.hitFlash > 0) this.hitFlash -= dt;
+    this.smokeTimer -= dt;
+    const dr = this.damageRatio();
+    if (this.smokeTimer <= 0 && dr > 0.1 && this.game.effects) {
+      this.smokeTimer = Math.max(0.05, 0.3 - dr * 0.22) * (0.5 + Math.random());
+      const alive = this.blocks.filter(b => b.alive);
+      if (alive.length) {
+        const b = alive[Math.floor(Math.random() * alive.length)];
+        const p = new THREE.Vector3(b.lx, b.ly + 0.4, b.lz).applyMatrix4(this.body.matrixWorld);
+        const fire = dr > 0.25 && Math.random() < 0.45;
+        this.game.effects.smoke(p, 1.2 + Math.random() * 1.5 + dr * 2.6, fire ? 0xff7a22 : (dr > 0.45 ? 0x141414 : 0x333333), 1.8 + Math.random() * 1.2);
+      }
+    }
+  }
+
+  syncWorld(time) {
+    const y = waveHeight(this.x, this.z, time) - (this.wlRel || 0) - this.displaySinkY();
+    if (this.pos) this.pos.set(this.x, y, this.z);
+    this.group.position.set(this.x, y, this.z);
+    this.group.rotation.set(0, this.heading, 0);
+    this.body.rotation.set(this.pitch, 0, this.roll, 'YXZ');
+    this.group.updateMatrixWorld(true);
+  }
+  // 联机客机：按主机快照切换方块存活（只改渲染/碰撞映射，不跑本地毁伤逻辑）
+  setNetAlive(b, alive) {
+    if (b.alive === alive) return;
+    if (!alive) {
+      b.alive = false; b.hp = 0;
+      if (b.local && b.local.parent) b.local.parent.remove(b.local);
+      else if (!b.local && this.batch) this.batch.remove(b.id);
+      if (this.cellMap) for (const c of b.cells) this.cellMap.delete(c[0] + ',' + c[1] + ',' + c[2]);
+      return;
+    }
+    if (TT[b.type].cat === 'structure') {
+      this.batch.set(b.id, b.type, b.lx, b.ly, b.lz, b.size[0], b.size[1], b.size[2], blockModelRotY(b.dir || 0));
+      b.local = null; b.meta = {};
+    } else {
+      const g = buildBlock(b.type, b.params);
+      g.position.set(b.lx, b.ly, b.lz);
+      g.rotation.y = blockModelRotY(b.dir || 0);
+      this.local.add(g);
+      b.local = g; b.meta = g.userData.meta || {};
+    }
+    b.alive = true; b.hp = b.maxHp; b.cd = 0;
+    if (this.cellMap) for (const c of b.cells) this.cellMap.set(c[0] + ',' + c[1] + ',' + c[2], b);
+  }
+  dispose() { if (this.batch) this.batch.dispose(); this.group.parent?.remove(this.group); }
+}
+
+function segBox(a, b, minx, miny, minz, maxx, maxy, maxz) {
+  let tmin = 0, tmax = 1;
+  const d = [b.x - a.x, b.y - a.y, b.z - a.z];
+  const o = [a.x, a.y, a.z];
+  const mn = [minx, miny, minz], mx = [maxx, maxy, maxz];
+  for (let i = 0; i < 3; i++) {
+    if (Math.abs(d[i]) < 1e-9) { if (o[i] < mn[i] || o[i] > mx[i]) return null; }
+    else {
+      let t1 = (mn[i] - o[i]) / d[i], t2 = (mx[i] - o[i]) / d[i];
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return null;
+    }
+  }
+  return new THREE.Vector3(a.x + d[0] * tmin, a.y + d[1] * tmin, a.z + d[2] * tmin);
+}

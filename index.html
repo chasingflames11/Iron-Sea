@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<title>钢铁怒海 · 3D 方块海战</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ctext y=%2226%22 font-size=%2226%22%3E%E2%9A%93%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css?v=29">
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ 主菜单 ============ -->
+  <section id="screen-menu" class="screen active">
+    <div class="menu-bg"></div>
+    <div class="menu-inner">
+      <div class="title-wrap">
+        <div class="title-sub">VOXEL NAVAL WARFARE</div>
+        <h1 class="title-main">钢铁怒海</h1>
+        <div class="title-desc">用方块亲手造一艘战舰，然后驶入炮火与浪涛之中。</div>
+      </div>
+      <div class="menu-buttons">
+        <button class="btn btn-primary" id="btn-goto-builder"><span class="btn-ico">⚓</span> 进入船坞 · 建造战舰</button>
+        <button class="btn" id="btn-goto-setup"><span class="btn-ico">⚔</span> 配置对战</button>
+        <button class="btn btn-ghost" id="btn-quick-battle"><span class="btn-ico">⚡</span> 快速开战（1 艘敌方 AI）</button>
+        <button class="btn" id="btn-lan-battle"><span class="btn-ico">🛰</span> 局域网联机 · 多队房间</button>
+      </div>
+      <div class="menu-grid">
+        <div class="card">
+          <div class="card-title">当前战舰</div>
+          <div id="menu-ship-info" class="menu-ship-info">—</div>
+        </div>
+        <div class="card">
+          <div class="card-title saves-head"><span>我的存档</span><span class="saves-tools"><button type="button" class="btn btn-sm btn-ghost" id="btn-saves-export-all" title="把全部船坞存档导出为 JSON 文件（换打开地址、换电脑或发给别人导入）">导出全部</button><button type="button" class="btn btn-sm btn-ghost" id="saves-import-btn" title="导入之前导出的船坞存档 JSON 文件">导入存档</button><input type="file" id="saves-import-file" accept=".json,application/json" hidden></span></div>
+          <div id="saves-msg" class="saves-msg"></div>
+          <div id="menu-saves" class="saves-list"></div>
+        </div>
+      </div>
+      <div class="menu-foot">WASD 驾驶 · 数字键切换武器 · 鼠标瞄准射击 · 方块即装甲，每一块都能被打碎 · <span id="app-version">v1.29</span></div>
+    </div>
+  </section>
+
+  <!-- ============ 船坞 ============ -->
+  <section id="screen-builder" class="screen">
+    <canvas id="builder-canvas"></canvas>
+    <div class="builder-ui">
+      <div class="panel panel-left">
+        <div class="panel-head">
+          <div class="brand-mini">⚓ 船坞</div>
+          <div class="ptabs">
+            <button class="ptab active" data-cat="structure">结构</button>
+            <button class="ptab" data-cat="weapon">武器</button>
+            <button class="ptab" data-cat="aviation">航空</button>
+            <button class="ptab" data-cat="power">动力</button>
+          </div>
+        </div>
+        <div id="palette-grid" class="palette-grid"></div>
+        <div id="palette-detail" class="palette-detail"></div>
+      </div>
+
+      <div class="builder-top">
+        <input id="b-name" class="input" maxlength="16" placeholder="战舰名称" value="我的战舰">
+        <select id="b-template" class="select">
+          <option value="">载入模板 / AI 设计…</option>
+        </select>
+        <button class="btn btn-sm" id="btn-b-undo" title="撤销上一步建造 (Ctrl+Z)">↶ 撤销</button>
+        <button class="btn btn-sm" id="btn-b-clear" title="清空船体">清空</button>
+        <span class="top-sep"></span>
+        <input id="b-save-name" class="input input-sm" maxlength="16" placeholder="存档名">
+        <button class="btn btn-sm btn-primary" id="btn-b-save">💾 保存</button>
+        <span class="top-sep"></span>
+        <button class="btn btn-sm" id="btn-b-menu">返回菜单</button>
+        <button class="btn btn-sm btn-accent" id="btn-b-setup">下一步：配置对战 →</button>
+      </div>
+
+      <div class="panel panel-right">
+        <div class="panel-title">实时性能预测</div>
+        <div id="stats-body" class="stats-body"></div>
+        <div id="stats-warn" class="stats-warn"></div>
+        <div class="diagram-wrap">
+          <div class="sub-title">舰体俯视图</div>
+          <canvas id="b-diagram" width="230" height="150"></canvas>
+          <div class="sub-title" style="margin-top:6px">侧视 · 吃水</div>
+          <canvas id="b-side" width="230" height="110"></canvas>
+        </div>
+      </div>
+
+      <div class="builder-bottom">
+        <div id="b-hover" class="hover-info">悬停查看方块</div>
+        <div class="hint-line"><b>左键</b>放置（按住拖动可<b>连续放置</b>，沿同一平面涂放） · <b>右键</b>删除 · <b>右键拖动</b> / <b>Alt+左键</b> / <b>中键拖动</b> 旋转视角（可压低到水面以下看船底） · 滚轮缩放 · <b>R</b> 旋转安装朝向（鱼雷管/螺旋桨/涡轮机） · 悬停武器按 <b>F</b> 调弹药/参数 · Q/E 切换放置层 · Ctrl+Z 撤销</div>
+      </div>
+      <div id="b-toast" class="b-toast"></div>
+    </div>
+  </section>
+
+  <!-- ============ 对战配置 ============ -->
+  <section id="screen-setup" class="screen">
+    <div class="setup-inner">
+      <div class="setup-head">
+        <h2>配置对战</h2>
+        <button class="btn btn-sm" id="btn-setup-back">← 返回船坞</button>
+      </div>
+      <div class="setup-grid">
+        <div class="card">
+          <div class="card-title">你的战舰</div>
+          <div id="setup-ship-info" class="menu-ship-info"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">添加 AI 战舰</div>
+          <div class="setup-add">
+            <label>能力等级
+              <select id="ai-tier" class="select">
+                <option value="1">1 级 · 巡逻艇（弱）</option>
+                <option value="2">2 级 · 护卫舰</option>
+                <option value="3" selected>3 级 · 驱逐舰</option>
+                <option value="4">4 级 · 巡洋舰（强）</option>
+                <option value="5">5 级 · 战列舰（极强）</option>
+              </select>
+            </label>
+            <label class="chk"><input type="checkbox" id="ai-ally"> 与我结盟（蓝队，共同攻击其他 AI）</label>
+            <button class="btn btn-primary" id="btn-add-ai">＋ 生成 AI</button>
+          </div>
+          <div class="hint-line">可生成多个 AI；每艘 AI 战舰都由 <b>AI 自主设计</b>（舰型、船体线型、隔舱、装甲、武器与动力各不相同），可点「🎲 重设计」让它重新设计一艘。你的舰队为蓝方，其余 AI 为红方。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">参战舰艇 <span id="setup-counts" class="counts"></span></div>
+        <div id="ai-list" class="ai-list"></div>
+      </div>
+      <div class="setup-foot">
+        <div class="hint-line">提示：所有舰船在出生圈上等距分布（相邻约 0.8–1.5km），留出反应时间。你的战舰沉没即失败；击沉所有红方战舰即胜利。</div>
+        <button class="btn btn-primary btn-lg" id="btn-start-battle">🔥 开始海战</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 战斗 ============ -->
+  <section id="screen-battle" class="screen">
+    <canvas id="battle-canvas"></canvas>
+    <div id="hud">
+      <div id="hud-top">
+        <div id="hud-objective" class="hud-chip">目标：击沉所有红方战舰</div>
+        <div id="hud-team-status" class="hud-chip"></div>
+        <div id="hud-version" class="hud-chip hud-ver">v1.29 · 真实海战</div>
+      </div>
+      <div id="hud-toast"></div>
+      <div id="hud-alert"></div>
+      <div id="damage-vignette"></div>
+      <div id="hud-bottom-left" class="hud-panel">
+        <div class="dash-row">
+          <div class="dash-big"><span id="dash-speed">0.0</span><small>节</small></div>
+          <div class="dash-sub">
+            <div>航向 <b id="dash-heading">000°</b></div>
+            <div>转向 <b id="dash-turn">0°/s</b></div>
+            <div>动力 <b id="dash-power">100%</b></div>
+          </div>
+        </div>
+        <div class="bar-line"><span>油门</span><div class="bar"><i id="bar-throttle"></i></div><b id="dash-throttle">0%</b></div>
+        <div class="bar-line"><span>吃水</span><div class="bar"><i id="bar-draft" class="warn"></i></div><b id="dash-draft">0.0m</b></div>
+        <div class="bar-line"><span>积水</span><div class="bar"><i id="bar-flood" class="danger"></i></div><b id="dash-flood">0%</b></div>
+        <div class="bar-line"><span>舰体</span><div class="bar"><i id="bar-hull" class="good"></i></div><b id="dash-hull">100%</b></div>
+        <div id="dash-status" class="dash-status"></div>
+      </div>
+      <div id="hud-diagram" class="hud-panel">
+        <div class="hud-panel-title">舰体情况图</div>
+        <canvas id="ship-diagram" width="240" height="158"></canvas>
+        <div id="diagram-label" class="diagram-label"></div>
+      </div>
+      <div id="hud-radar" class="hud-panel">
+        <div class="hud-panel-title">雷达 <span id="radar-range-label"></span></div>
+        <canvas id="radar-canvas" width="224" height="224"></canvas>
+      </div>
+      <div id="weapon-bar"></div>
+      <div id="crosshair"></div>
+      <div id="fp-overlay"></div>
+      <div id="fp-help"></div>
+      <div id="hud-keys">W/S 油门 · A/D 转向 · 空格 停车 · 1~9 选武器 ·「自动」/F 开关自动射击 · 舰载机（虚拟弹药）：点武器槽登机，在升降平台生成，按住 W 加速起飞 · 鼠标 控制机头 · W/S 油门 · 左键 机枪 · 空格 投弹 · 飞回航母自动着舰</div>
+    </div>
+    <div id="battle-menu" class="overlay hidden">
+      <div class="overlay-card">
+        <h3>暂停</h3>
+        <button class="btn btn-primary" id="btn-resume">继续战斗</button>
+        <button class="btn" id="btn-to-builder">返回船坞</button>
+        <button class="btn btn-ghost" id="btn-abandon">放弃战斗</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 结算 ============ -->
+  <section id="screen-result" class="screen">
+    <div class="result-card">
+      <div id="result-kicker" class="title-sub">BATTLE REPORT</div>
+      <h2 id="result-title">胜利</h2>
+      <div id="result-sub"></div>
+      <div id="result-stats" class="result-stats"></div>
+      <div id="result-net" class="result-net" style="display:none"></div>
+      <div class="result-btns">
+        <button class="btn btn-primary" id="btn-result-again">再来一局</button>
+        <button class="btn" id="btn-result-room" style="display:none">返回房间大厅</button>
+        <button class="btn" id="btn-result-builder">回到船坞</button>
+        <button class="btn btn-ghost" id="btn-result-menu">主菜单</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 局域网联机 · 多队房间 ============ -->
+  <div id="lan-modal" class="overlay hidden">
+    <div class="overlay-card lan-card">
+      <div class="lan-head">
+        <h3>局域网联机 · 多队房间</h3>
+        <label class="lan-nick-wrap">昵称 <input id="lan-nick" class="input input-sm lan-nick" maxlength="10" placeholder="指挥官" autocomplete="off"></label>
+      </div>
+
+      <!-- 入口：选船 / 房间列表 / 房间码加入 / 创建房间 -->
+      <div id="lan-home">
+        <div class="lan-tip">同一局域网内由一台设备运行 <b>python server.py</b> 当房主。两种方式都可以联机：<br>
+          ① <b>用服务器地址打开</b>：其他玩家用浏览器打开 server.py 打印的地址（如 <b>http://局域网IP:8765</b>），自动发现房间列表，无需设置；<br>
+          ② <b>保留各自本地船坞存档</b>：每个人继续用自己原来打开游戏的方式（本地静态服务器 / 预览地址）打开页面，再在下方「联机服务器」填入房主地址（如 <b>192.168.31.131:8765</b>）并点「应用」。浏览器本地存档按“打开地址”隔离，这样不必更换地址就能直接选回原来的船坞存档；进入战斗时，房间里每个人选定的战舰（含船坞存档）会自动同步给所有玩家，对方不需要有你的存档文件。<br>
+          支持最多 8 人、2~6 支队伍（选边对抗或混战）。联机对局默认禁用全部自动进攻（舰炮/火箭/导弹/鱼雷/深弹/防空炮对海/舰载机自动任务均需手动操控），防御系统保持自动（近防炮拦截、防空导弹反导、防空炮对空）。</div>
+        <div class="lan-server-row">
+          <span class="lan-label-inline">联机服务器：</span>
+          <input id="lan-server-in" class="input input-sm lan-server-in" placeholder="留空 = 当前页面地址；本地页面联机时填房主地址，如 192.168.31.131:8765" autocomplete="off" spellcheck="false">
+          <button class="btn btn-sm" id="lan-btn-server" title="保存并连接此联机服务器地址">应用</button>
+        </div>
+        <div id="lan-server-hint" class="lan-server-hint"></div>
+        <div id="lan-api-warn" class="lan-status bad hidden"></div>
+        <div class="lan-ship">出战战舰（可选当前战舰或船坞任一存档）：
+          <select id="lan-ship-select" class="select lan-ship-select"></select>
+          <button class="btn btn-sm btn-ghost" id="lan-btn-import" title="导入船坞存档文件（.json）到当前浏览器，可直接选用">导入存档</button>
+        </div>
+        <div class="lan-ship">已选：<b id="lan-ship-name">—</b></div>
+        <div class="lan-home-grid">
+          <div class="lan-box">
+            <div class="lan-box-title">加入房间</div>
+            <div class="lan-join-row">
+              <input id="lan-code-in" class="input lan-code-input" maxlength="4" placeholder="4 位房间码" autocomplete="off" spellcheck="false">
+              <button class="btn btn-primary btn-sm" id="lan-btn-join">加入</button>
+              <button class="btn btn-ghost btn-sm" id="lan-btn-refresh">刷新列表</button>
+            </div>
+            <div id="lan-room-list" class="lan-room-list"><div class="empty-tip">正在搜索局域网房间…</div></div>
+          </div>
+          <div class="lan-box">
+            <div class="lan-box-title">创建房间</div>
+            <div class="lan-box-tip">创建后获得 4 位房间码，其他玩家可在左侧房间列表一键加入，或输入房间码加入。进入房间后可选择队伍、更换战舰、准备开局。</div>
+            <button class="btn btn-primary lan-create-btn" id="lan-btn-host">🛠 创建房间（我当房主）</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 房间大厅 -->
+      <div id="lan-room" class="hidden">
+        <div class="room-top">
+          <div class="room-code-box">房间码 <b id="room-code">----</b><button class="btn btn-sm btn-ghost" id="room-copy-code">复制</button></div>
+          <div class="room-meta"><span id="room-you"></span> · <span id="room-count"></span></div>
+        </div>
+        <div class="room-teams-row">
+          <span class="lan-label-inline">队伍数量：</span>
+          <span id="room-teamcount" class="room-teamcount"></span>
+          <span id="room-teamcount-ro" class="hidden"></span>
+          <button class="btn btn-sm btn-ghost hidden" id="room-autobalance">自动分队</button>
+          <span class="room-hint">点击玩家右侧的队伍按钮选边（房主可调整任意玩家队伍）</span>
+        </div>
+        <div id="room-players" class="room-players"></div>
+        <div class="lan-ship">更换出战战舰（大厅内可随时换船，换船会自动取消准备）：
+          <select id="room-ship-select" class="select lan-ship-select"></select>
+          <button class="btn btn-sm btn-ghost" id="room-btn-import" title="导入船坞存档文件（.json）并切换到该战舰">导入存档</button>
+          <span id="room-ship-name" class="room-ship-name">—</span>
+        </div>
+        <div id="room-status" class="lan-status"></div>
+        <div class="lan-row">
+          <button class="btn btn-primary" id="room-start">⚔ 开始战斗</button>
+          <button class="btn btn-primary hidden" id="room-ready">准备</button>
+          <button class="btn btn-ghost" id="room-leave">离开房间</button>
+        </div>
+      </div>
+
+      <div id="lan-status" class="lan-status">未连接</div>
+      <div class="lan-row end"><button class="btn btn-ghost btn-sm" id="lan-close">关闭</button></div>
+    </div>
+    <input type="file" id="lan-import-file" accept=".json,application/json" hidden>
+  </div>
+
+</div>
+<script type="module" src="js/main.js?v=29"></script>
+</body>
+</html>

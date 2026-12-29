@@ -1,0 +1,32 @@
+import puppeteer from 'puppeteer-core';
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const URL = 'http://127.0.0.1:8765/index.html';
+const out = 'test/shots';
+const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--window-size=1600,900', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox', '--autoplay-policy=no-user-gesture-required'] });
+const page = await browser.newPage();
+await page.setViewport({ width: 1600, height: 900 });
+const errors = [];
+page.on('console', m => { if (m.type() === 'error') { errors.push(m.text()); console.log('[console error]', m.text().slice(0, 300)); } });
+page.on('pageerror', e => { errors.push(e.message); console.log('[pageerror]', e.message, (e.stack || '').split('\n').slice(0, 5).join(' | ')); });
+await page.goto(URL, { waitUntil: 'load' });
+await new Promise(r => setTimeout(r, 800));
+await page.click('#btn-quick-battle');
+await new Promise(r => setTimeout(r, 2500));
+await page.screenshot({ path: out + '/03_battle_start.png' });
+const info = await page.evaluate(() => {
+  const b = window.__app.battle;
+  return { ships: b.ships.map(s => ({ name: s.name, team: s.team, x: +s.x.toFixed(0), z: +s.z.toFixed(0), blocks: s.blocks.length, w: +s.stats0.weight.toFixed(0), v: +s.stats0.speed.toFixed(1) })), time: +b.time.toFixed(1), weapons: b.weapons.list.length, contacts: b.contacts.length };
+});
+console.log(JSON.stringify(info));
+// drive forward
+await page.keyboard.down('KeyW');
+await new Promise(r => setTimeout(r, 3000));
+await page.keyboard.down('KeyA');
+await new Promise(r => setTimeout(r, 1500));
+await page.keyboard.up('KeyA');
+await page.screenshot({ path: out + '/04_battle_drive.png' });
+const info2 = await page.evaluate(() => { const b = window.__app.battle; const p = b.player; return { speed: +p.speed.toFixed(1), heading: +p.heading.toFixed(2), throttle: p.throttle, fp: b.fp && b.fp.type, fpsApprox: b.time, ammo: p.blocks.filter(x=>x.type==='gun').map(x=>x.ammo), wlist: b.weapons.list.map(w=>w.kind).slice(0,10), enemies: b.ships.filter(s=>s.team!==0).map(s=>({st:s.status, dmg:+s.damageRatio().toFixed(2)})) }; });
+console.log(JSON.stringify(info2));
+await page.keyboard.up('KeyW');
+await browser.close();
+console.log('ERRORS:', errors.length);
