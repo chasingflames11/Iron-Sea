@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Iron Sea（钢铁怒海）· 局域网联机服务器（静态文件 + 房间信令）
+"""Iron Sea（钢铁怒海）· 联机网关（静态文件 + 房间信令 + 启动权威战斗服务）
 
 用法：
     python server.py                # 监听 0.0.0.0:8765
@@ -17,17 +17,25 @@
      - POST /api/rooms/<code>/signal          {from,to,data} 转发 WebRTC 信令
      - GET  /api/rooms/<code>/poll?cid=&since=&timeout=  长轮询获取房间事件
 
-联机拓扑：房主的浏览器运行权威物理模拟，其他玩家通过 WebRTC 数据通道直连房主；
-本服务器只负责“房间码/房间列表/WebRTC 握手信令”，不中转对局数据。
+对局拓扑（默认，v0.2 服务器权威）：
+  房间列表 / 房间码 / 大厅选边仍由房主浏览器的 WebRTC 房间管理；
+  但战斗开始后，全部物理/武器/毁伤/舰载机模拟运行在本机启动的 Node 权威战斗服务
+  （authority.mjs，默认端口 8766，WebSocket /ws）上。所有玩家（包括房主）都用浏览器
+  连接它、发送输入并接收 20Hz 快照做插值渲染 —— 房主浏览器不再参与战斗计算。
+  旧版兼容模式：--no-authority 时回退为房主浏览器权威 + WebRTC P2P（仅局域网）。
 """
 import argparse
+import atexit
 import json
 import os
 import random
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -37,6 +45,90 @@ MAX_MEMBERS = 8
 PEER_TTL = 28.0     # 玩家心跳超时（秒）：客户端长轮询期间至少每 12 秒一次请求
 ROOM_TTL = 24.0     # 房主心跳超时：超时后房间自动解散
 POLL_MAX = 15.0
+
+# 权威战斗服务（本机 Node 子进程，authority.mjs）的运行状态
+AUTHORITY = {'proc': None, 'port': None, 'ok': False, 'check_at': 0.0}
+
+
+def authority_health(port, timeout=0.4):
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:%d/api/health' % port, timeout=timeout) as r:
+            j = json.loads(r.read().decode('utf-8'))
+        return bool(j.get('ok') and j.get('service') == 'iron-sea-authority')
+    except Exception:
+        return False
+
+
+def authority_status():
+    """当前权威战斗服务是否在线（1 秒缓存）"""
+    if not AUTHORITY['port']:
+        return False
+    now = time.time()
+    if now - AUTHORITY['check_at'] < 1.0:
+        return AUTHORITY['ok']
+    proc = AUTHORITY['proc']
+    if proc is not None and proc.poll() is not None:
+        AUTHORITY['ok'] = False
+    else:
+        AUTHORITY['ok'] = authority_health(AUTHORITY['port'])
+    AUTHORITY['check_at'] = now
+    return AUTHORITY['ok']
+
+
+def authority_public_url():
+    """可选：反向代理 / 公网部署时用 AUTHORITY_PUBLIC_URL 指定外部可访问的权威服务地址（如 https://battle.example.com）"""
+    return (os.environ.get('AUTHORITY_PUBLIC_URL') or '').strip() or None
+
+
+def start_authority(port, host):
+    """启动 Node 权威战斗服务（authority.mjs）；端口已有同类服务则直接复用。"""
+    AUTHORITY['port'] = port
+    if authority_health(port):
+        print('  权威战斗服务: 端口 %d 已有 Iron Sea 权威服务在运行（复用）' % port)
+        AUTHORITY['ok'] = True; AUTHORITY['check_at'] = time.time()
+        return True
+    node = shutil.which('node')
+    script = os.path.join(ROOT, 'authority.mjs')
+    if not node:
+        print('  [警告] 未找到 Node.js：权威战斗服务未启动，联机将回退到旧版房主浏览器权威模式。')
+        AUTHORITY['port'] = None
+        return False
+    if not os.path.exists(script):
+        print('  [警告] 缺少 authority.mjs：权威战斗服务未启动，联机将回退到旧版模式。')
+        AUTHORITY['port'] = None
+        return False
+    if not os.path.isdir(os.path.join(ROOT, 'node_modules', 'ws')):
+        print('  [警告] 尚未安装 Node 依赖 ws：请先在项目根目录执行 npm install。权威战斗服务未启动，联机将回退到旧版模式。')
+        AUTHORITY['port'] = None
+        return False
+    try:
+        proc = subprocess.Popen([node, script, '--port', str(port), '--host', host], cwd=ROOT)
+    except Exception as e:
+        print('  [警告] 权威战斗服务启动失败：%s' % e)
+        AUTHORITY['port'] = None
+        return False
+    AUTHORITY['proc'] = proc
+    for _ in range(80):
+        if proc.poll() is not None:
+            break
+        if authority_health(port):
+            AUTHORITY['ok'] = True; AUTHORITY['check_at'] = time.time()
+            print('  权威战斗服务: 已启动（端口 %d，战斗模拟运行在网关机器上）' % port)
+            return True
+        time.sleep(0.1)
+    print('  [警告] 权威战斗服务未能就绪（可单独运行 node authority.mjs 排查）；联机将回退到旧版模式。')
+    AUTHORITY['port'] = None
+    return False
+
+
+def stop_authority():
+    proc = AUTHORITY.get('proc')
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate(); proc.wait(timeout=3)
+        except Exception:
+            try: proc.kill()
+            except Exception: pass
 
 
 def now():
@@ -334,7 +426,11 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if p == '/api/ping':
-                return self._json({'ok': True, 'app': 'iron-sea-signal', 'version': 1, 'rooms': len(HUB.rooms)})
+                auth_ok = authority_status()
+                return self._json({
+                    'ok': True, 'app': 'iron-sea-signal', 'version': 1, 'rooms': len(HUB.rooms),
+                    'authority': {'ok': auth_ok, 'port': AUTHORITY['port'] if auth_ok else None, 'url': authority_public_url()},
+                })
             if p == '/api/rooms':
                 return self._json(HUB.list_rooms())
             parts = [x for x in p.split('/') if x]
@@ -410,23 +506,41 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Iron Sea（钢铁怒海）局域网联机服务器')
+    ap = argparse.ArgumentParser(description='Iron Sea（钢铁怒海）联机网关（静态文件 + 房间信令 + 权威战斗服务）')
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8765')))
     ap.add_argument('--host', default='0.0.0.0')
+    ap.add_argument('--authority-port', type=int, default=int(os.environ.get('AUTHORITY_PORT', '0') or '0'),
+                    help='权威战斗服务端口（默认 主端口+1，例如 8766）')
+    ap.add_argument('--authority-host', default=os.environ.get('AUTHORITY_HOST', '0.0.0.0'))
+    ap.add_argument('--no-authority', action='store_true',
+                    help='不启动服务器权威战斗服务，回退旧版房主浏览器权威 WebRTC 模式')
     args = ap.parse_args()
+    auth_port = args.authority_port or (args.port + 1)
+    if not args.no_authority:
+        start_authority(auth_port, args.authority_host)
+        atexit.register(stop_authority)
     httpd = Server((args.host, args.port), Handler)
     print('=' * 56)
-    print('Iron Sea（钢铁怒海）· 局域网联机服务器已启动')
+    print('Iron Sea（钢铁怒海）· 联机网关已启动')
     print('  本机访问:   http://127.0.0.1:%d/index.html' % args.port)
     for ip in lan_ips():
         print('  局域网访问: http://%s:%d/index.html' % (ip, args.port))
+    if authority_status():
+        print('  权威战斗服务: 端口 %d（战斗模拟运行在本机，房主浏览器不参与计算）' % AUTHORITY['port'])
+        for ip in lan_ips():
+            print('    权威战斗 WS: ws://%s:%d/ws' % (ip, AUTHORITY['port']))
+    else:
+        print('  权威战斗服务: 不可用 → 联机将回退到旧版房主浏览器权威模式（请检查 Node.js 与 npm install）')
     print('  同一 Wi-Fi/局域网内的玩家用浏览器打开上面的局域网地址，即可在联机弹窗里看到房间列表，或输入房间码加入。')
+    print('  公网部署：请把 %d/tcp 设为网关，%s/tcp 设为权威战斗服务端口并放行防火墙/安全组。' % (args.port, AUTHORITY['port'] or auth_port))
     print('  按 Ctrl+C 停止服务')
     print('=' * 56, flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print('\n服务器已停止')
+    finally:
+        stop_authority()
 
 
 if __name__ == '__main__':

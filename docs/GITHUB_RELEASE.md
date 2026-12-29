@@ -9,13 +9,13 @@
 
 ## 仓库简介（About → Description，可直接粘贴）
 
-> 《钢铁怒海》（Iron Sea）是一款浏览器端 3D 体素海战游戏：用 30 种方块亲手搭建战舰，实时计算浮力、吃水、稳性与进水，舰炮、鱼雷、导弹与舰载机一应俱全，每块装甲都能被击碎。AI 会自主设计舰船，也支持最多 8 人、2~6 支队伍的局域网联机。纯前端 Three.js，无需构建，以 AGPL-3.0 开源。
+> 《钢铁怒海》（Iron Sea）是一款 3D 体素海战游戏：用 30 种方块亲手搭建战舰，实时计算浮力、吃水、稳性与进水，舰炮、鱼雷、导弹与舰载机一应俱全，每块装甲都能被击碎。AI 会自主设计舰船，也支持最多 8 人、2~6 支队伍联机；战斗模拟运行在服务器端，玩家浏览器只做输入与渲染。以 AGPL-3.0 开源。
 
-共 159 个字符（含标点与英文），满足 300 字以内。
+共 158 个字符（含标点与英文），满足 300 字以内。
 
 ## Topics（建议）
 
-`threejs` `webgl` `voxel` `naval-warfare` `naval-battle` `multiplayer` `webrtc` `javascript` `game` `agplv3`
+`threejs` `webgl` `voxel` `naval-warfare` `naval-battle` `multiplayer` `webrtc` `websocket` `nodejs` `javascript` `game` `agplv3`
 
 ## 首次推送到 GitHub
 

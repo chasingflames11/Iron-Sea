@@ -136,6 +136,59 @@ export class NetChannel {
   }
 }
 
+// ================= 服务器权威模式：浏览器 ↔ 权威网关（WebSocket） =================
+// 与 NetChannel 暴露同样的 send / onmessage / onclose 接口，NetGuest 可以原样复用。
+// 权威模拟运行在部署 server.py 的机器上（authority.mjs），普通玩家（包括房主）都通过它收发快照。
+export class WsSession {
+  constructor(url) {
+    this.url = url;
+    this.open = false; this.closed = false;
+    this.onmessage = null; this.onclose = null;
+    this.ws = null; this._queue = []; this._notified = false; this._localClose = false;
+    try { this.ws = new WebSocket(url); }
+    catch (e) { queueMicrotask(() => this._remoteGone()); return; }
+    this.ws.onopen = () => {
+      if (this.closed) return;
+      this.open = true;
+      const q = this._queue; this._queue = [];
+      for (const text of q) { try { this.ws.send(text); } catch (e) { } }
+    };
+    this.ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : ''); } catch (e) { return; }
+      if (!m) return;
+      if (this.onmessage) { try { this.onmessage(m); } catch (e) { console.error('[net]', e); } }
+    };
+    this.ws.onclose = () => { if (!this._localClose) this._remoteGone(); };
+    this.ws.onerror = () => { };
+  }
+  send(obj) {
+    if (this.closed) return false;
+    let text; try { text = JSON.stringify(obj); } catch (e) { return false; }
+    if (this.open && this.ws && this.ws.readyState === 1) {
+      try { this.ws.send(text); return true; } catch (e) { return false; }
+    }
+    if (this._queue.length < 500) this._queue.push(text);
+    return true;
+  }
+  sendText(text) {
+    if (this.closed) return false;
+    if (this.open && this.ws && this.ws.readyState === 1) { try { this.ws.send(text); return true; } catch (e) { return false; } }
+    if (this._queue.length < 500) this._queue.push(text);
+    return true;
+  }
+  close(delay = 0) {
+    if (this.closed) return;
+    this.closed = true; this.open = false; this._localClose = true; this._notified = true;
+    const fin = () => { try { this.ws && this.ws.close(); } catch (e) { } };
+    if (delay > 0) setTimeout(fin, delay); else fin();
+  }
+  _remoteGone() {
+    if (this._notified) return;
+    this._notified = true; this.open = false; this.closed = true;
+    if (this.onclose) { try { this.onclose(); } catch (e) { console.error('[net]', e); } }
+  }
+}
+
 // ================= 信令：房主为每位客机生成 Offer / 客机应答 =================
 export async function createOfferPeer() {
   if (typeof RTCPeerConnection === 'undefined') throw new Error('当前浏览器不支持 WebRTC，无法联机');
@@ -588,6 +641,9 @@ export class NetGuest {
           g.toast('舰载机已在升降平台生成：按住 W 加速滑跑起飞', 'good', 2400);
         } else if (m.reason) g.toast(`无法起飞：${m.reason}`, 'warn', 2600);
         if (g.fp && g.fp.type === 'fighter') g._refreshFighterHelp();
+      } else if (m.k === 'left') {
+        // 服务器权威对局中有玩家退出/掉线：通知 app 更新大厅/房间名单（对局本身由权威服务器继续）
+        if (g.app && g.app.onBattlePeerLeft) g.app.onBattlePeerLeft(m.id);
       }
     } else if (m.t === 'end') {
       g.finishFromNet(!!m.win, m.reason || '', m.stats || {});

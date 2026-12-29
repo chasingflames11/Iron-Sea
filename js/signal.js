@@ -1,5 +1,6 @@
 // 联机信令客户端：对接 server.py 的房间接口（房间列表 / 4 位房间码 / WebRTC 握手信令长轮询）
-// 对局数据走 WebRTC 数据通道（主机权威星型拓扑），服务器只负责撮合连接。
+// 默认对局数据由网关机器上的权威战斗服务（authority.mjs）模拟并通过 WebSocket 下发快照；
+// 旧版无权威服务时回退到 WebRTC 数据通道（房主浏览器权威）。
 export class Signal {
   constructor(base = '') {
     this.base = base;
@@ -28,7 +29,11 @@ export class Signal {
     try { j = await r.json(); } catch (e) { }
     if (!r.ok) return { ok: false, url, reason: 'HTTP ' + r.status + (r.status === 404 ? '（该地址没有联机接口，可能不是 server.py 提供的页面）' : '') };
     if (!j || !j.ok || j.app !== 'iron-sea-signal') return { ok: false, url, reason: '返回内容不是联机服务器（该地址可能被其它网页服务占用）' };
-    return { ok: true, url, app: j.app, version: j.version };
+    const a = (j.authority && typeof j.authority === 'object') ? j.authority : null;
+    return {
+      ok: true, url, app: j.app, version: j.version,
+      authority: a ? { ok: !!a.ok, port: a.port || null, url: a.url || null } : null,
+    };
   }
   async ping() {
     try { const p = await this.probe(); return !!p.ok; } catch (e) { return false; }

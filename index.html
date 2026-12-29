@@ -215,13 +215,13 @@
 
       <!-- 入口：选船 / 房间列表 / 房间码加入 / 创建房间 -->
       <div id="lan-home">
-        <div class="lan-tip">同一局域网内由一台设备运行 <b>python server.py</b> 当房主。两种方式都可以联机：<br>
-          ① <b>用服务器地址打开</b>：其他玩家用浏览器打开 server.py 打印的地址（如 <b>http://局域网IP:8765</b>），自动发现房间列表，无需设置；<br>
-          ② <b>保留各自本地船坞存档</b>：每个人继续用自己原来打开游戏的方式（本地静态服务器 / 预览地址）打开页面，再在下方「联机服务器」填入房主地址（如 <b>192.168.31.131:8765</b>）并点「应用」。浏览器本地存档按“打开地址”隔离，这样不必更换地址就能直接选回原来的船坞存档；进入战斗时，房间里每个人选定的战舰（含船坞存档）会自动同步给所有玩家，对方不需要有你的存档文件。<br>
+        <div class="lan-tip">在一台机器上部署联机网关：项目根目录先运行 <b>npm install</b>，再运行 <b>python server.py</b>。网关机器会自动启动权威战斗服务（默认 8766 端口），<b>全部战斗模拟都在网关机器上进行，与房主浏览器无关</b>。两种方式都可以联机：<br>
+          ① <b>用网关地址打开</b>：其他玩家用浏览器打开 server.py 打印的地址（如 <b>http://网关IP:8765</b>），自动发现房间列表，无需设置；<br>
+          ② <b>保留各自本地船坞存档</b>：每个人继续用自己原来打开游戏的方式（本地静态服务器 / 预览地址）打开页面，再在下方「联机服务器」填入网关地址（如 <b>192.168.31.131:8765</b>）并点「应用」。浏览器本地存档按“打开地址”隔离，这样不必更换地址就能直接选回原来的船坞存档；进入战斗时，房间里每个人选定的战舰（含船坞存档）会自动交给网关的权威服务并同步给所有玩家，对方不需要有你的存档文件。<br>
           支持最多 8 人、2~6 支队伍（选边对抗或混战）。联机对局默认禁用全部自动进攻（舰炮/火箭/导弹/鱼雷/深弹/防空炮对海/舰载机自动任务均需手动操控），防御系统保持自动（近防炮拦截、防空导弹反导、防空炮对空）。</div>
         <div class="lan-server-row">
           <span class="lan-label-inline">联机服务器：</span>
-          <input id="lan-server-in" class="input input-sm lan-server-in" placeholder="留空 = 当前页面地址；本地页面联机时填房主地址，如 192.168.31.131:8765" autocomplete="off" spellcheck="false">
+          <input id="lan-server-in" class="input input-sm lan-server-in" placeholder="留空 = 当前页面地址；本地页面联机时填网关地址，如 192.168.31.131:8765" autocomplete="off" spellcheck="false">
           <button class="btn btn-sm" id="lan-btn-server" title="保存并连接此联机服务器地址">应用</button>
         </div>
         <div id="lan-server-hint" class="lan-server-hint"></div>

@@ -5,7 +5,7 @@ import { Battle } from './game.js?v=0.1.0';
 import { fullStats, ShipData } from './shipdata.js?v=0.1.0';
 import { makeTemplate, makeShip, autoDesignShip, DESIGN_ARCHETYPES, PLAYER_TEMPLATES, AI_NAMES, TIERS } from './designs.js?v=0.1.0';
 import * as store from './store.js?v=0.1.0';
-import { createOfferPeer, acceptOfferPeer } from './net.js?v=0.1.0';
+import { createOfferPeer, acceptOfferPeer, WsSession } from './net.js?v=0.1.0';
 import { Signal } from './signal.js?v=0.1.0';
 import { MIN_TEAMS, MAX_TEAMS, MAX_PLAYERS, teamInfo, teamName, teamColor } from './teams.js?v=0.1.0';
 
@@ -343,6 +343,34 @@ const app = {
   // 只把信令请求指向房主 server.py（server.py 已允许跨域），这样既保留本地船坞存档，又能联机。
   lanServerSaved() {
     try { return localStorage.getItem('boat-lan-server') || ''; } catch (e) { return ''; }
+  },
+  // ---------- 服务器权威战斗服务（部署在网关机器上的 authority.mjs）----------
+  // pr 为 Signal.probe() 的返回值（或携带 {authority:{port,url}} 的对象）
+  authorityBaseFrom(pr) {
+    const a = pr && pr.authority;
+    if (!a) return '';
+    if (a.url) return String(a.url).replace(/\/+$/, '');
+    if (!a.port) return '';
+    let u; try { u = new URL(this.lanApi.base || location.href); } catch (e) { return ''; }
+    if (!/^https?:$/.test(u.protocol)) return '';
+    return `${u.protocol}//${u.hostname}:${a.port}`;
+  },
+  authorityWsUrl(base, battleId, playerId) {
+    const ws = String(base).replace(/\/+$/, '').replace(/^http/i, 'ws');
+    return `${ws}/ws?battle=${encodeURIComponent(battleId)}&player=${encodeURIComponent(playerId)}`;
+  },
+  // 大厅连接断开但服务器权威战斗仍在继续：只关闭大厅/房间，不结束当前对局
+  markLobbyLost(room, msg) {
+    if (room !== this.room) return;
+    room.closed = true;
+    room.goneMsg = msg;
+    try { this.lanApi.stopPoll(); } catch (e) { }
+    if (this.lan) this.lan.open = false;
+    const modal = $('lan-modal'); if (modal) modal.classList.add('hidden');
+    if (room.session) {
+      try { room.session.onclose = null; room.session.onmessage = null; room.session.close(0); } catch (e) { }
+    }
+    this.roomStatus(msg, 'warn');
   },
   lanNormServer(v) {
     let s = String(v == null ? '' : v).trim();
@@ -740,8 +768,12 @@ const app = {
   onSignalClosed(room, j) {
     if (room !== this.room) return;
     if (this.battle && room.phase === 'battle') {
-      // 对局中：房主退出 → 客机判定获胜并结束房间；房主自身掉线则照常继续模拟
-      if (room.role === 'guest') this.hostGoneDuringBattle(room, '房主已断开连接，房间已结束；请返回主菜单。');
+      // 对局中：服务器权威模式下，房主退出只是大厅关闭，当前对局由权威服务器继续打完；
+      // 旧版 WebRTC 房主权威模式保持原行为：房主退出 → 客机判定获胜并结束房间
+      if (room.role === 'guest') {
+        if (this.battle.config?.net?.authority) this.markLobbyLost(room, '房主已断开连接，房间大厅已关闭；当前对局由权威服务器继续，结束后请返回主菜单。');
+        else this.hostGoneDuringBattle(room, '房主已断开连接，房间已结束；请返回主菜单。');
+      }
       return;
     }
     if (room.role === 'guest') {
@@ -851,6 +883,19 @@ const app = {
       if (this.lan && this.lan.open) this.roomStatus(`${peer.name} 已离开房间`, 'warn');
     }
   },
+  // 服务器权威对局中有玩家离开/掉线（权威服务发来的 ev:left；客机侧用于更新大厅名单，房主离开则关闭大厅但不动当前战斗）
+  onBattlePeerLeft(id) {
+    const room = this.room; if (!room || room.role !== 'guest' || !id) return;
+    if (room.hostCid && id === room.hostCid) {
+      if (this.battle && this.battle.config?.net?.authority) {
+        this.markLobbyLost(room, '房主已离开战斗，房间大厅已关闭；当前对局由权威服务器继续，结束后请返回主菜单。');
+      }
+      return;
+    }
+    const i = room.players.findIndex(p => p.id === id);
+    if (i >= 0) room.players.splice(i, 1);
+    if (this.state === 'result') this.updateRoomResultUI();
+  },
 
   // ===== 房主/客机房间消息 =====
   roomHostMsg(room, peer, m) {
@@ -953,7 +998,7 @@ const app = {
     }
     else if (m.t === 'reject') this.lanKickedOut(room, m.reason || '无法加入房间');
     else if (m.t === 'go') {
-      room.pendingGo = { round: m.round || (room.round + 1), roster: m.roster || [], teamCount: m.teamCount || room.teamCount };
+      room.pendingGo = { round: m.round || (room.round + 1), roster: m.roster || [], teamCount: m.teamCount || room.teamCount, auth: m.auth || null };
       room.round = room.pendingGo.round;
       room.phase = 'battle'; room.starting = true;
       this.guestTryStartBattle(room);
@@ -1001,7 +1046,10 @@ const app = {
     if (room !== this.room) return;
     clearTimeout(room._helloTimer);
     if (this.battle && !this.battle.ended) {
-      if (room.phase === 'battle') { this.hostGoneDuringBattle(room, '与房主的连接已断开，房间已结束；请返回主菜单。'); return; }
+      if (room.phase === 'battle') {
+        if (this.battle.config?.net?.authority) { this.markLobbyLost(room, '与房主的大厅连接已断开；当前对局由权威服务器继续，结束后请返回主菜单。'); return; }
+        this.hostGoneDuringBattle(room, '与房主的连接已断开，房间已结束；请返回主菜单。'); return;
+      }
       this.battle.handlePeerLeft(); return;
     }
     room.closed = true;
@@ -1088,24 +1136,58 @@ const app = {
     this.broadcastRoom(room); this.afterRoomChange(room);
   },
   // 房主：开始新一局（大厅开始 / 结算后再来一局共用）
-  hostStartBattle(room) {
+  // 默认把战斗交给部署联机服务器的机器上的权威战斗服务（authority.mjs）模拟：房主浏览器也只是普通客户端。
+  // 只有旧版服务器（/api/ping 没有 authority 字段）才回退到 WebRTC 房主浏览器权威的兼容模式。
+  async hostStartBattle(room) {
     if (!room || room.role !== 'host' || room.starting || room.phase === 'battle') return;
     if (!this.canHostStart(room, room.phase === 'lobby')) return;
     if (!room.players.every(p => p.host || (room.peers.get(p.id) && room.peers.get(p.id).session && room.peers.get(p.id).session.open))) return;
     const players = room.players.map(p => ({ id: p.id, name: p.name, team: p.team | 0, sd: p.sd.clone() }));
+    room.starting = true;
+    let pr = null;
+    try { pr = await this.lanApi.probe(); } catch (e) { pr = null; }
+    if (this.room !== room) return;
+    if (!pr || !pr.ok) {
+      room.starting = false; this.roomStatus('联机服务器不可用，无法开始战斗', 'bad'); this.renderRoom();
+      return;
+    }
+    let authority = null; // { battleId, port, url }；null = 旧版服务器 → WebRTC 房主权威兼容模式
+    if (pr.authority && pr.authority.ok && pr.authority.port) {
+      const base = this.authorityBaseFrom(pr);
+      if (!base) { room.starting = false; this.roomStatus('权威战斗服务地址无效，无法开始战斗', 'bad'); this.renderRoom(); return; }
+      this.roomStatus('正在启动服务器权威战斗（战斗模拟运行在网关机器上）…', 'warn');
+      try {
+        const r = await fetch(base + '/api/battles', {
+          method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ round: room.round + 1, teamCount: room.teamCount, players: players.map(p => ({ id: p.id, name: p.name, team: p.team, sd: this.serializeSd(p.sd) })) }),
+        });
+        let j = null; try { j = await r.json(); } catch (e) { }
+        if (!j || !j.ok || !j.battleId) throw new Error((j && j.error) || ('HTTP ' + r.status));
+        authority = { battleId: j.battleId, port: pr.authority.port, url: pr.authority.url || null };
+      } catch (e) {
+        if (this.room !== room) return;
+        room.starting = false; this.roomStatus('无法启动服务器权威战斗：' + (e && e.message ? e.message : e), 'bad'); this.renderRoom();
+        return;
+      }
+    } else {
+      console.warn('[Iron Sea] 联机服务器未提供权威战斗服务：回退到房主浏览器权威的兼容模式');
+    }
+    if (this.room !== room) return;
     room.phase = 'battle'; room.round++; room.starting = true;
     this.resetReady(room);
     for (const pl of room.players) {
       if (pl.host) continue;
       const peer = room.peers.get(pl.id);
       if (!peer || !peer.session || !peer.session.open) continue;
-      peer.session.send({ t: 'go', round: room.round, teamCount: room.teamCount, roster: players.map(p => ({ id: p.id, name: p.name, team: p.team })) });
+      const go = { t: 'go', round: room.round, teamCount: room.teamCount, roster: players.map(p => ({ id: p.id, name: p.name, team: p.team })) };
+      if (authority) go.auth = authority;
+      peer.session.send(go);
       for (const p of players) {
         if (p.id === pl.id) continue; // 客机自己的战舰本地已有
         peer.session.send({ t: 'sd', id: p.id, name: p.name, sd: this.serializeSd(p.sd) });
       }
     }
-    this.beginNetBattle(room, 'host', players);
+    this.beginNetBattle(room, 'host', players, authority);
   },
   guestTryStartBattle(room) {
     const pg = room.pendingGo;
@@ -1119,11 +1201,13 @@ const app = {
       id: p.id, name: p.name, team: p.team | 0,
       sd: p.id === room.myId ? room.mySd.clone() : room.sdMap.get(p.id).clone(),
     }));
+    const auth = pg.auth || null;
     room.pendingGo = null; room.sdMap.clear(); room.starting = false;
-    this.beginNetBattle(room, 'guest', players);
+    this.beginNetBattle(room, 'guest', players, auth);
   },
   // 双方共用：用同一份 roster 创建联机战斗（主机/客机都按相同下标生成全部战舰）
-  beginNetBattle(room, role, players) {
+  // authority != null：双方都作为权威服务器的客户端（role 配置为 guest → NetGuest + WS）；否则为旧版 WebRTC 房主权威
+  beginNetBattle(room, role, players, authority = null) {
     if (this.builder) this.builder.stop();
     if (this.battle) { this.battle.dispose({ keepSession: true }); this.battle = null; }
     this.ais = [];
@@ -1139,7 +1223,13 @@ const app = {
         peers: null, session: null,
       },
     };
-    if (role === 'host') {
+    if (authority) {
+      cfg.net.role = 'guest';
+      cfg.net.serverAuth = true;
+      cfg.net.authority = authority;
+      const base = this.authorityBaseFrom({ authority });
+      cfg.net.session = new WsSession(this.authorityWsUrl(base, authority.battleId, selfId));
+    } else if (role === 'host') {
       const peers = [];
       for (let i = 0; i < players.length; i++) {
         const p = players[i];

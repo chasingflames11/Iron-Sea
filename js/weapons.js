@@ -373,6 +373,7 @@ export class Weapons {
 
   // 鱼雷水中泡沫尾迹：贴着波浪的带状网格（每枚鱼雷独立顶点），比零散气泡更醒目
   _ensureWake(w) {
+    if (this.game && this.game.headless) return; // 服务器权威不需要渲染尾迹（也避免在 Node 中使用 canvas 贴图）
     if (w.wake) return;
     if (!wakeMat) {
       wakeMat = new THREE.MeshBasicMaterial({ map: makeWakeTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 1, color: 0xffffff });

@@ -3,7 +3,9 @@ import * as THREE from '../lib/three.module.js';
 import { TT, blockSize } from './data.js?v=0.1.0';
 
 function mat(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({ color, roughness: opts.rough ?? 0.78, metalness: opts.metal ?? 0.25, ...opts });
+  // rough/metal 是本项目的简写参数，不能原样传给 THREE（它认的是 roughness/metalness）
+  const { rough, metal, ...rest } = opts;
+  return new THREE.MeshStandardMaterial({ color, roughness: rough ?? 0.78, metalness: metal ?? 0.25, ...rest });
 }
 const dark = () => mat(0x2a2f36, { metal: 0.6, rough: 0.5 });
 const shared = new Map();

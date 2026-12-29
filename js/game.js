@@ -37,22 +37,37 @@ export class Battle {
   constructor(app, config) {
     this.app = app;
     this.config = config;
-    this.canvas = $('battle-canvas');
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xa9c7dd, 0.00085);
-    this.camera = new THREE.PerspectiveCamera(58, 1, 0.25, 7000);
-    this.scene.add(new THREE.HemisphereLight(0xd2ebff, 0x26405a, 1.0));
-    const sun = new THREE.DirectionalLight(0xfff0d8, 2.2); sun.position.set(60, 90, 40); this.scene.add(sun);
-    this.sky = createSky(this.scene);
-    this.ocean = createOcean(this.scene);
-    this.effects = new Effects(this.scene);
+    this.headless = !!config.headless; // 服务器权威模式：在 Node.js 中只跑模拟，不创建渲染器 / HUD / 输入监听
+    this.canvas = this.headless ? null : $('battle-canvas');
+    if (this.headless) {
+      this.renderer = null;
+      this.camera = null;
+      this.scene = new THREE.Scene();
+      this.sky = null; this.ocean = null;
+      const noop = () => { };
+      const makeNoop = () => new Proxy({}, {
+        get(t, p) { if (typeof p !== 'string') return undefined; if (!(p in t)) t[p] = noop; return t[p]; },
+        set(t, p, v) { t[p] = v; return true; },
+      });
+      this.effects = config.effects || makeNoop();
+      this.sfx = config.sfx || makeNoop();
+    } else {
+      this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
+      this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.08;
+      this.scene = new THREE.Scene();
+      this.scene.fog = new THREE.FogExp2(0xa9c7dd, 0.00085);
+      this.camera = new THREE.PerspectiveCamera(58, 1, 0.25, 7000);
+      this.scene.add(new THREE.HemisphereLight(0xd2ebff, 0x26405a, 1.0));
+      const sun = new THREE.DirectionalLight(0xfff0d8, 2.2); sun.position.set(60, 90, 40); this.scene.add(sun);
+      this.sky = createSky(this.scene);
+      this.ocean = createOcean(this.scene);
+      this.effects = new Effects(this.scene);
+      this.sfx = app.sfx;
+    }
     // 带山脉的岛屿地形：遮挡视线、雷达、炮弹与导弹
     this.islands = new IslandField(this.scene, this.config.islands === false ? { empty: true } : {});
-    this.sfx = app.sfx;
     this.weapons = new Weapons(this);
     this.air = new AirSystem(this);
     this.ships = [];
@@ -75,7 +90,7 @@ export class Battle {
     this.alertText = '';
     this.hitMarkerT = 0;
     this.startLabelT = 5.5; // 开局敌我标注显示时长（秒）
-    this.netMode = config.net?.role || null; // null | 'host' | 'guest'
+    this.netMode = config.net?.role || null; // null | 'host' | 'guest' | 'server'
     this.netHost = null; this.netGuest = null;
     this.netMenuOpen = false;
     this.spectate = null;       // 多队联机：本舰沉没但队伍仍在作战时跟随观战的舰船
@@ -83,6 +98,7 @@ export class Battle {
 
     this.buildShips();
     this.air.sync();
+    if (this.headless) return; // 服务器权威：不建 HUD、不绑定输入、不需要相机
     this.buildHUD();
     this.bindInput();
     this.resize();
@@ -91,7 +107,7 @@ export class Battle {
     else if (this.netMode === 'guest' && config.net?.session) this.netGuest = new NetGuest(this, config.net.session, this.selfIndex);
     if (this.netMode) {
       const hv = $('hud-version');
-      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.0 · 联机主机' : 'v0.1.0 · 联机客机';
+      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.0 · 联机主机' : (config.net?.serverAuth ? 'v0.1.0 · 服务器权威' : 'v0.1.0 · 联机客机');
     }
   }
 
@@ -102,9 +118,10 @@ export class Battle {
     if (this.netMode) {
       const net = this.config.net;
       const roster = (net.players && net.players.length) ? net.players : [];
+      const isServer = this.netMode === 'server'; // 权威服务器：所有战舰都是客机舰（由 NetHost 根据玩家输入驱动）
       let selfIdx = roster.findIndex(p => p.id === net.myId);
       if (selfIdx < 0) selfIdx = 0;
-      this.selfIndex = selfIdx;
+      this.selfIndex = isServer ? -1 : selfIdx;
       const R = 430, GAP = 110;
       const teamIds = [...new Set(roster.map(p => p.team | 0))].sort((a, b) => a - b);
       const T = Math.max(1, teamIds.length);
@@ -120,7 +137,7 @@ export class Battle {
         });
       });
       this.ships = roster.map((p, i) => {
-        const isSelf = i === selfIdx;
+        const isSelf = !isServer && i === selfIdx;
         const q = slot[i];
         return new Warship(this, p.sd, {
           id: 'p' + p.id, name: p.name || '玩家',
@@ -128,7 +145,7 @@ export class Battle {
           x: q.x, z: q.z, heading: q.heading,
         });
       });
-      this.player = this.ships[selfIdx];
+      this.player = isServer ? null : this.ships[selfIdx];
       for (const s of this.ships) s.syncWorld(0);
       return;
     }
@@ -584,11 +601,15 @@ export class Battle {
         const anyLost = this.ships.some(s => s.status !== 'ok');
         if (allTeams.size > 1 && anyLost && aliveTeams.size <= 1) {
           const winTeam = aliveTeams.size === 1 ? [...aliveTeams][0] : -1;
-          const myTeam = this.player.team;
-          const win = winTeam === myTeam;
-          const reason = winTeam < 0 ? '所有战舰均已沉没'
-            : win ? `你的队伍（${teamName(myTeam)}）获胜` : `${teamName(winTeam)}获胜 · 你的队伍已被击沉`;
-          this.endTimer = 2.2; this.endResult = { win, winTeam, reason };
+          if (this.headless) {
+            this.endTimer = 2.2; this.endResult = { win: false, winTeam, reason: '' };
+          } else {
+            const myTeam = this.player.team;
+            const win = winTeam === myTeam;
+            const reason = winTeam < 0 ? '所有战舰均已沉没'
+              : win ? `你的队伍（${teamName(myTeam)}）获胜` : `${teamName(winTeam)}获胜 · 你的队伍已被击沉`;
+            this.endTimer = 2.2; this.endResult = { win, winTeam, reason };
+          }
         }
       } else {
         const enemies = this.ships.filter(s => s.team !== this.player.team);
@@ -600,6 +621,7 @@ export class Battle {
   }
 
   refreshContacts() {
+    if (this.headless || !this.player) { this.contacts = []; return; }
     const p = this.player;
     const range = Math.max(p.radarRange, VISUAL_RANGE);
     const list = [];
@@ -652,6 +674,7 @@ export class Battle {
 
   // ================= 事件回调 =================
   toast(msg, type = '', dur = 2600) {
+    if (this.headless || !this.dom) return;
     const el = document.createElement('div');
     el.className = 'toast-msg ' + type; el.textContent = msg;
     this.dom.toast.appendChild(el);
@@ -659,6 +682,7 @@ export class Battle {
     setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, dur);
   }
   addRadarHit(pos, team) {
+    if (this.headless || !this.player) return;
     if (team === this.player.team) { this.radarPings.push({ x: pos.x, z: pos.z, t: 0 }); if (this.radarPings.length > 24) this.radarPings.shift(); }
   }
   // 爆炸点离镜头越近，画面震动越强
@@ -671,6 +695,7 @@ export class Battle {
   }
   playerShotsFired() { this.stats.shots++; }
   onIntercepted(w, byTeam) {
+    if (this.headless) { if (this.netHost) this.netHost.noteIntercept(byTeam); return; }
     if (byTeam === this.player.team) {
       this.stats.intercepted++;
       if (byTeam !== undefined) this.toast('近防系统拦截成功', 'good', 1600);
@@ -681,26 +706,30 @@ export class Battle {
   }
   onShipSinking(ship) {
     const p = this.player;
-    const d = Math.hypot(ship.x - p.x, ship.z - p.z);
-    if (ship === p) {
+    if (p && ship === p) {
       this.toast('你的战舰正在沉没……', 'bad', 4000);
       // 联机多队：是否结束由 fixedUpdate 按“剩余存活队伍”统一判定（可能还有队友在战）
       if (!this.netMode && !this.ended && this.endTimer < 0) { this.endTimer = 2.8; this.endResult = { win: false, reason: '你的战舰沉没了' }; }
-    } else {
+      return;
+    }
+    if (p) {
+      const d = Math.hypot(ship.x - p.x, ship.z - p.z);
       if (d < 700) this.toast(`${ship.name} 正在沉没！`, ship.team === p.team ? 'warn' : 'good', 3000);
-      for (let i = 0; i < 5; i++) {
-        const t = i * 0.35;
-        this.deferred.push({ t, fn: () => {
-          const b = ship.blocks.find(x => x.alive) || ship.blocks[0];
-          const wp = V3(b.lx + (Math.random() - 0.5) * 4, b.ly + 1 + Math.random() * 2, b.lz + (Math.random() - 0.5) * 4).applyMatrix4(ship.body.matrixWorld);
-          this.effects.explosion(wp, 2.6 + Math.random() * 1.2, { color: 0xffaa44, water: wp.y < 2.6 });
-          this.sfx.explosion(wp, 3);
-          this.shakeAt(wp, 0.55);
-        } });
-      }
+    }
+    // 服务器权威模式（p == null）同样要产生爆炸特效：NetHost 会把它们录下来转发给客机重放
+    for (let i = 0; i < 5; i++) {
+      const t = i * 0.35;
+      this.deferred.push({ t, fn: () => {
+        const b = ship.blocks.find(x => x.alive) || ship.blocks[0];
+        const wp = V3(b.lx + (Math.random() - 0.5) * 4, b.ly + 1 + Math.random() * 2, b.lz + (Math.random() - 0.5) * 4).applyMatrix4(ship.body.matrixWorld);
+        this.effects.explosion(wp, 2.6 + Math.random() * 1.2, { color: 0xffaa44, water: wp.y < 2.6 });
+        this.sfx.explosion(wp, 3);
+        this.shakeAt(wp, 0.55);
+      } });
     }
   }
   onShipDead(ship, reason) {
+    if (this.headless) return;
     if (ship === this.player) {
       if (this.netMode) {
         // 联机多队：本舰沉没后不立刻结算——队友还在作战则进入观战，等待本队分出胜负
@@ -755,6 +784,14 @@ export class Battle {
   finish(win, reason, winTeam) {
     if (this.ended) return;
     this.ended = true;
+    if (this.headless) {
+      // 服务器权威：不操作 DOM；由权威进程通过 NetHost.sendEnd 把结果发给每个客户端
+      if (winTeam === undefined) winTeam = -1;
+      const st = { ...this.stats, win: false, reason, time: this.stats.time };
+      if (this.onHeadlessFinish) this.onHeadlessFinish(winTeam, st);
+      else if (this.netHost) this.netHost.sendEnd(winTeam, st.time);
+      return;
+    }
     this.exitFP(true);
     this.togglePause(false);
     if (winTeam === undefined) {
@@ -785,7 +822,8 @@ export class Battle {
     if (this.netGuest) {
       this.netGuest.dead = true;
       this.spectate = null;
-      this.finishFromNet(true, '房主已断开连接，判定获胜', { time: this.time });
+      const why = this.config.net?.authority ? '与权威服务器的连接已断开，判定获胜' : '房主已断开连接，判定获胜';
+      this.finishFromNet(true, why, { time: this.time });
     }
   }
   // 主机：某位客机离开/断线——其战舰退出战斗（其余玩家继续），由 app 更新房间名单

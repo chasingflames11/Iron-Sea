@@ -6,14 +6,14 @@
 
 > **IRON SEA · VOXEL NAVAL WARFARE** —— 用方块亲手造一艘战舰，然后驶入炮火与浪涛之中。
 
-**Iron Sea（钢铁怒海）** 是一款纯浏览器运行的 3D 体素海战游戏：在船坞里用 30 种方块搭出自己的战舰，实时预测浮力、吃水、稳性与火力，然后和「AI 自主设计」的舰队或局域网里的真人玩家开战。每一块方块都有独立强度，可以被真实地打碎——装甲破了会进水，进水会倾斜，倾斜到极限就倾覆沉没。
+**Iron Sea（钢铁怒海）** 是一款在浏览器中运行的 3D 体素海战游戏：在船坞里用 30 种方块搭出自己的战舰，实时预测浮力、吃水、稳性与火力，然后和「AI 自主设计」的舰队或局域网里的真人玩家开战。每一块方块都有独立强度，可以被真实地打碎——装甲破了会进水，进水会倾斜，倾斜到极限就倾覆沉没。联机对战的权威战斗模拟运行在部署联机网关的机器上（`authority.mjs`），不依赖房主的浏览器。
 
 本项目以 **AGPL-3.0** 开源，欢迎 Star、Issue 与 PR。
 
 - **当前版本**：v0.1.0（`index.html`、`js/main.js` 与 HUD 中显示的版本号）
-- **技术栈**：原生 ES Module（无打包、无构建步骤）+ 本地化的 Three.js r188 + Python 3 标准库信令服务器
-- **联机**：WebRTC DataChannel，房主权威的星型拓扑，最多 8 人、2~6 支队伍
-- **运行依赖**：浏览器端零依赖；联机/静态服务只需 Python 3
+- **技术栈**：原生 ES Module（无打包、无构建步骤）+ 本地化的 Three.js r188 + Python 3 标准库联机网关 + Node.js 权威战斗服务（`authority.mjs`）
+- **联机**：**服务器权威**：60 Hz 战斗模拟运行在部署联机网关的机器上（`authority.mjs`，WebSocket 下发 20 Hz 快照）；所有玩家（包括房主）的浏览器只发送输入并插值渲染。最多 8 人、2~6 支队伍
+- **运行依赖**：浏览器端零依赖；单机/静态服务只需 Python 3；联机对战需要网关机器上的 Node.js 18+ 与 `npm install`（只依赖 `ws`）
 - **开源许可**：GNU AGPL-3.0（见 [LICENSE](LICENSE)）
 
 ## 界面截图
@@ -32,7 +32,7 @@
 - [操作说明](#操作说明)
 - [项目结构](#项目结构)
 - [架构与模块](#架构与模块)
-- [局域网联机](#局域网联机)
+- [联机对战（服务器权威）](#联机对战服务器权威)
 - [测试](#测试)
 - [存档与本地数据](#存档与本地数据)
 - [开源许可](#开源许可)
@@ -78,12 +78,13 @@
 - AI **不套固定模板**，而是按等级与随机种子从零「想」出一艘船：选主尺度 → 铺龙骨、收窄首尾、装甲带、水密隔舱 → 布置动力与武器 → 用与船坞相同的物理模型自检浮力、干舷、稳性、航速，直到合格（`js/designs.js` 的 `autoDesignShip`）。
 - 战斗中 AI 舰长受雷达探测范围限制，会机动、炮击、鱼雷、导弹与损管（`js/ai.js`）。
 
-### 🛰 局域网联机
+### 🛰 联机对战（服务器权威）
 
-- 一台设备运行 `python server.py` 当房主（同时提供静态页面与房间信令），最多 **8 人 / 6 支队伍**，可选对抗或混战。
-- **星型拓扑、房主权威**：房主的浏览器跑完整物理/武器/毁伤/舰载机模拟，客机只发送输入、接收快照并做插值渲染。
+- 在一台机器上部署联机网关：`npm install` → `python server.py`。它同时提供静态页面与房间信令，并在本机自动启动 Node.js 权威战斗服务 `authority.mjs`（默认端口 8766）。最多 **8 人 / 6 支队伍**，可选对抗或混战。
+- **战斗模拟运行在网关机器上**：60 Hz 的浮力/进水/推进、武器弹道与命中、方块级毁伤、舰载机、胜负判定全部由 `authority.mjs` 执行。所有玩家（**包括房主**）的浏览器都通过 WebSocket 发送输入、接收 20 Hz 快照并插值渲染 —— 房主浏览器不再参与战斗计算，房主中途退出对局照常继续并正常结算。
 - 大厅支持选边、房主调队伍数量、自动分队、更换出战战舰（任意船坞存档，自动同步给所有玩家，无需对方有你的存档）、准备开局、同房间连续多局。
 - 联机默认禁用自动进攻（舰炮 / 火箭 / 导弹 / 鱼雷 / 深弹 / 防空炮对海 / 舰载机自动任务均需手动操控），防御系统保持自动。
+- 兼容模式：`python server.py --no-authority` 时回退到旧版「房主浏览器权威 + WebRTC P2P」（仅局域网，房主即服务器）。
 
 > 联机原理、消息格式与数据流的完整分析见 **[docs/LAN_MULTIPLAYER.md](docs/LAN_MULTIPLAYER.md)**。
 
@@ -91,16 +92,18 @@
 
 ### 环境要求
 
-- 任意现代浏览器（支持 ES Module、WebGL 2、WebRTC 的 Chrome / Edge / Firefox 均可；联机需要 WebRTC DataChannel）
+- 任意现代浏览器（支持 ES Module、WebGL 2、WebSocket 的 Chrome / Edge / Firefox 均可）
 - Python 3（仅用标准库，无需 `pip install`）
-- 可选：Node.js 18+ 与 Google Chrome（仅在跑 `test/` 下的自动化测试时需要）
+- **联机对战**：网关机器需要 Node.js 18+，先在项目根目录执行一次 `npm install`（只安装 `ws`，用于权威战斗服务 `authority.mjs`）
+- 可选：Google Chrome（仅在跑 `test/` 下的自动化测试时需要）
 
 ### 启动游戏
 
 ```powershell
 cd boat\boat
-python server.py
-# 或指定端口
+npm install          # 仅联机对战需要：安装 ws，启动权威战斗服务 authority.mjs
+python server.py     # 默认：页面/信令 8765，权威战斗服务 8766（主端口 + 1）
+# 或指定端口（权威端口默认跟随为 主端口 + 1）
 python server.py --port 9000
 ```
 
@@ -115,22 +118,23 @@ python server.py --port 9000
 
 1. 以 `server.py` 所在目录为根提供静态文件（`index.html` / `js` / `css` / `lib` / `vendor`），并显式设置 JS 的 MIME 与 `Cache-Control: no-store`；
 2. 提供 `/api/ping`、`/api/rooms/...` 房间信令接口（见下文）；
-3. 默认监听 `0.0.0.0:8765`（`--host` 可改），同一 Wi-Fi / 局域网内的设备可直接访问。
+3. 默认在 `0.0.0.0:8766` 启动权威战斗服务 `authority.mjs`（`--authority-port` / `--authority-host` 可改；`--no-authority` 关闭并回退旧模式），并在 `/api/ping` 的 `authority` 字段里报告其状态；
+4. 默认监听 `0.0.0.0:8765`（`--host` 可改），同一 Wi-Fi / 局域网 / 公网（放行端口后）的设备可直接访问。
 
-> ⚠️ 不要直接双击 `index.html` 以 `file://` 打开：ES Module 在 `file://` 下会被浏览器拦截。请始终通过 `server.py` 或任意静态服务器访问。`server.py` 同时是联机信令服务器，联机对局请用它启动。
+> ⚠️ 不要直接双击 `index.html` 以 `file://` 打开：ES Module 在 `file://` 下会被浏览器拦截。请始终通过 `server.py` 或任意静态服务器访问；联机对战请用 `server.py` 启动。如果 Node.js 或 `node_modules/ws` 缺失，`server.py` 会打印警告并回退旧版房主权威模式（此时只能局域网 WebRTC）。
 
-### 局域网联机怎么开局
+### 联机对战怎么开局
 
-1. 房主在自己电脑运行 `python server.py`，用打印出的地址打开页面。
-2. 其他玩家在同一局域网内用浏览器打开 `http://<房主IP>:8765/index.html`（无需自己再起服务）。
-   - 也可以各自保留原本的页面地址与本地船坞存档：在「局域网联机 · 多队房间」弹窗的**联机服务器**一栏填入 `房主IP:8765` 并点「应用」即可，两种方式都能进同一个房间。
+1. 网关机器（可以在某位玩家电脑上，也可以是公网服务器）运行 `npm install` 后运行 `python server.py`，用打印出的地址打开页面。公网部署需在防火墙/安全组放行 **8765/tcp（页面+信令）** 与 **8766/tcp（权威战斗 WebSocket）**；如需外部地址不同于自动推导结果，可设置环境变量 `AUTHORITY_PUBLIC_URL`（如 `https://battle.example.com`）。
+2. 其他玩家用浏览器打开 `http://<网关机器IP>:8765/index.html`（无需自己再起服务）。
+   - 也可以各自保留原本的页面地址与本地船坞存档：在「局域网联机 · 多队房间」弹窗的**联机服务器**一栏填入 `网关IP:8765` 并点「应用」即可，两种方式都能进同一个房间。
 3. 房主点主菜单的「局域网联机 · 多队房间」→「创建房间」，得到 **4 位房间码**；其他玩家在房间列表里点「加入」或输入房间码加入。
 4. 进入房间大厅：各自选择出战战舰、点击自己的队伍选边；客机点「准备」，房主点「开始战斗」。
    - 房主可调整任意玩家队伍、切换 2~6 支队伍、自动分队。
    - 至少 2 人、至少 2 支队伍有玩家、所有战舰有效且不可沉没，才能开始。
-5. 对局中房主浏览器就是权威服务器，其它玩家通过 WebRTC 数据通道直连房主。
+5. 点击开始后：**战斗模拟运行在网关机器上的 `authority.mjs` 里**；所有浏览器（含房主）只通过 `ws://<网关IP>:8766/ws` 发送输入、接收快照并插值渲染。房主中途关页面只退出他自己的战舰，对局由权威服务器继续并在最后结算给剩余玩家（房间大厅会关闭，不能「再来一局」；大厅续局仍由房主浏览器管理）。
 
-> 如果其他设备打不开，请检查是否同一局域网、房主电脑命令行窗口是否还在运行、Windows 防火墙是否放行 Python / 8765 端口。客机的页面地址以 `http://` 访问时，`/api/ping` 应返回 `{"ok": true, "app": "iron-sea-signal", ...}`。
+> 如果其他设备打不开，请检查是否同一网络、网关机器命令行窗口是否还在运行、防火墙/安全组是否放行 8765 与 8766 端口。打开 `http://<网关IP>:8765/api/ping` 应返回 `{"ok": true, "app": "iron-sea-signal", ..., "authority": {"ok": true, "port": 8766, ...}}`（`authority.ok` 为 true 才表示权威战斗服务在线）。
 
 ## 操作说明
 
@@ -174,7 +178,9 @@ python server.py --port 9000
 ```
 boat/boat/                         ← 项目根目录（git 仓库根）
 ├── index.html                     主页面：菜单 / 船坞 / 配置 / 战斗 HUD / 结算 / 联机弹窗
-├── server.py                      静态文件 + 房间信令服务器（纯标准库，默认端口 8765）
+├── server.py                      联机网关：静态文件 + 房间信令；自动拉起 authority.mjs（纯标准库，默认端口 8765）
+├── authority.mjs                  Node.js 权威战斗服务：60 Hz 战斗模拟 + WebSocket 快照（默认端口 8766）
+├── package.json / package-lock.json  Node 依赖（ws）与脚本；部署联机前执行 npm install
 ├── README.md                      本文件
 ├── LICENSE                        开源许可证（GNU AGPL-3.0 全文）
 ├── .gitignore
@@ -186,7 +192,7 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 │   ├── data.js                    方块 / 武器 / 动力 的全部数值表
 │   ├── shipdata.js                方块列表 → 网格、排水量、吃水、浮力、重心、推进
 │   ├── ship.js                    战斗中的军舰：方块级毁伤、真实浮力/进水/倾覆、动力、炮塔
-│   ├── game.js                    战斗场景：舰船生成、驾驶、武器操控、HUD、主循环
+│   ├── game.js                    战斗场景：舰船生成、固定步长模拟（支持 headless 权威模式）、驾驶、武器操控、HUD、主循环
 │   ├── weapons.js                 弹药系统：炮弹、鱼雷、导弹、火箭弹、深弹、拦截弹……
 │   ├── weaponsys.js               火控系统：弹道解算、提前量、瞄准、发射（玩家与 AI 共用）
 │   ├── autofire.js                玩家武器自动索敌 / 开火（联机禁用进攻自动化）
@@ -197,18 +203,19 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 │   ├── naval.js                   海面、波浪、天空、爆炸特效与音效
 │   ├── islands.js                 程序化岛屿地形与视线遮挡
 │   ├── store.js                   localStorage 本地存档
-│   ├── net.js                     联机数据通道、NetHost / NetGuest、快照与插值
+│   ├── net.js                     联机传输：WsSession（浏览器↔权威网关 WebSocket）、NetChannel（旧版 DataChannel）、NetHost / NetGuest、快照与插值
 │   ├── signal.js                  信令客户端：房间 API、长轮询
 │   └── teams.js                   多队配置（最多 6 队：红/蓝/黄/绿/紫/青）
 ├── lib/                           Three.js r188 核心（three.module.js / three.core.js，MIT）
 ├── docs/
 │   ├── LAN_MULTIPLAYER.md         联机原理与协议详解
+│   ├── LEGACY_WEBRTC.md           旧版 --no-authority 房主权威 WebRTC 协议分析
 │   ├── GITHUB_RELEASE.md          GitHub 仓库简介、Topics 与首次推送说明
 │   └── screenshots/               README 使用的界面截图
 ├── vendor/addons/                 Three.js 官方 addons（postprocessing / shaders / utils / environments）
 ├── test/                          Puppeteer 自动化测试与模拟脚本、截图产物（产物不入库）
 │   ├── package.json / package-lock.json
-│   ├── e2e_*.mjs                  端到端测试（建造、战斗、毁伤、联机等）
+│   ├── e2e_*.mjs                  端到端测试（建造、战斗、毁伤、联机、服务器权威等）
 │   ├── sim*.mjs / dbg_*.mjs       数值模拟 / 调试脚本
 │   ├── shot_readme.mjs            重新截取 README 头图（主菜单实机截图）
 │   └── shots/                     测试截图输出目录（git 忽略）
@@ -222,13 +229,16 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 - 纯静态前端：`index.html` 加载 `css/style.css?v=0.1.0` 与 `js/main.js?v=0.1.0`，JS 全部用原生 ES Module 相互 import，**没有打包、转译或构建步骤**。
 - 模块之间用 `?v=0.1.0` 查询串做缓存刷新（与版本号同步）；`server.py` 返回 `Cache-Control: no-store`。
 - `window.__app` 暴露了应用对象（`updateMenu`、`startBattle`、`battle` 等），测试脚本依赖它。
+- 联机对战（默认）：网关机器上的 `authority.mjs` 直接 import 同一份 `game.js` / `ship.js` / `weapons.js` / `air.js` 等模拟模块，在 Node.js 里以 **`headless: true`** 模式运行 `Battle`：跳过 WebGLRenderer、HUD、输入监听和相机，只保留场景图与物理模拟；`NetHost` 以固定 60 Hz 驱动 `fixedUpdate`，20 Hz 通过 WebSocket 下发快照。浏览器端（含房主）使用 `net.role = 'guest'` + `WsSession` + `NetGuest`，不跑 `fixedUpdate`。
+- 旧版兼容模式（`--no-authority`）：房主浏览器跑 `NetHost` 权威模拟，客机经 WebRTC DataChannel 直连房主（`iceServers: []`，仅局域网）。
 
 ### 主要模块分工
 
 | 模块 | 行数* | 职责 |
 | --- | ---: | --- |
-| `js/main.js` | ~1480 | 应用入口与全局状态机：菜单 / 船坞 / 对战配置 / 结算；存档导出导入；**联机大厅、房间状态机、WebRTC 信令编排** |
-| `js/game.js` | ~1740 | `Battle` 战斗场景：按 roster 生成舰船、固定步长模拟（1/60 s）、玩家/AI/客机驾驶、武器操控、镜头、HUD、雷达、结算 |
+| `authority.mjs` | ~330 | **Node.js 权威战斗网关**：HTTP `POST /api/battles` 创建对局；`ServerPeer`/`NetHost` 管理 WebSocket 玩家会话；在网关机器上跑 60 Hz `Battle.fixedUpdate`；结束/掉线清理 |
+| `js/main.js` | ~1550 | 应用入口与全局状态机：菜单 / 船坞 / 对战配置 / 结算；存档导出导入；**联机大厅、房间状态机、WebRTC 信令编排、启动权威战斗** |
+| `js/game.js` | ~1760 | `Battle` 战斗场景：按 roster 生成舰船、固定步长模拟（1/60 s）、玩家/AI/客机驾驶、武器操控、镜头、HUD、雷达、结算；支持 `headless`（Node 权威服务内无渲染运行） |
 | `js/ship.js` | ~850 | `Warship`：方块级毁伤、浮力/进水/倾覆、推进、炮塔状态机、`step()` |
 | `js/shipdata.js` | ~335 | 方块 → 网格 / 排水 / 吃水 / 浮力 / 重心 / 水密空舱（airComps）/ 推进的纯数据计算 |
 | `js/weapons.js` | ~1020 | 所有弹药的物理与视觉：炮弹、CIWS、鱼雷、VLS/SAM、火箭、深弹、航弹、机枪弹；**联机武器快照的序列化/插值** |
@@ -242,7 +252,7 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 | `js/builder.js` | ~1107 | `Builder` 船坞交互与预测面板 |
 | `js/models.js` | ~559 | 方块/武器/飞机等 3D 模型与合批（`BlockBatch`） |
 | `js/store.js` | ~183 | localStorage 存档与旧版本迁移（`SAVE_VERSION = 3`） |
-| `js/net.js` | ~809 | `NetChannel`（DataChannel 分片收发）、`NetHost`、`NetGuest`、快照/输入/插值 |
+| `js/net.js` | ~870 | `WsSession`（浏览器↔权威网关 WebSocket）、`NetChannel`（旧版 DataChannel 分片收发）、`NetHost`、`NetGuest`、快照/输入/插值 |
 | `js/signal.js` | ~97 | `Signal`：对接 `server.py` 的房间 API 与长轮询 |
 | `js/teams.js` | ~20 | 队伍调色板与名称 |
 
@@ -260,35 +270,38 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 - `Battle.loop` 用 `requestAnimationFrame`：把真实帧时间截到 60 ms，累加后在 `fixedUpdate(1/60 s)` 里推进（每帧最多 5 步）。
 - `fixedUpdate` 顺序：延时事件 → 每艘舰（AI / 玩家输入 / 客机输入 → 炮塔 → `updateWeaponSystems` → `ship.step` → `syncWorld`）→ `weapons.update` → `air.update` → 雷达接触 → 结束判定。
 - 逻辑更新与视觉渲染分离：`updateVisual / updateCamera / ocean.update / renderer.render / updateHUD`。
+- **联机对战（默认）中 `fixedUpdate` 循环运行在网关机器的 `authority.mjs` 里**（`setInterval` 60 Hz + `NetHost.tick` 20 Hz 快照）；所有玩家浏览器只执行 `NetGuest.frame` 的插值渲染与 HUD，不调用 `fixedUpdate`。
 
 ### AI 自主设计
 
 `designs.js`：`AI_ARCH_BY_TIER`（每级可选取向）→ `AI_SIZE_RANGE`（L/W/H 范围）→ `AI_BASE_LOADOUT` / `aiLoadout()`（按取向增删武器、动力）→ `autoDesignShip()` 铺龙骨、船壳、装甲、隔舱、上层建筑、布置动力与武器，然后**用与船坞一致的物理模型自检**浮力、干舷、稳性、航速，不合格就自动加压载 / 加宽浮力底 / 调推进。同一等级不同种子得到不同的船。
 
-## 局域网联机
+## 联机对战（服务器权威）
 
-> 详细版：**[docs/LAN_MULTIPLAYER.md](docs/LAN_MULTIPLAYER.md)**（含握手时序图、全部消息格式、快照字段表、插值与异常处理）
+> 详细版：**[docs/LAN_MULTIPLAYER.md](docs/LAN_MULTIPLAYER.md)**（含连接时序、全部消息格式、快照字段表、插值与异常处理）
 
 一图流：
 
 ```
-房主浏览器（权威模拟：物理 / 武器 / 毁伤 / 舰载机 / 结算）
-   │  ▲   ▲
-   │  │  └── WebRTC DataChannel（直连、可靠有序、JSON + 二进制分片）
-   ▼  │
-客机A  客机B  客机C   … 最多 8 人
-   ▲
-   │  仅用于「房间列表 / 4 位房间码 / WebRTC 握手信令」的 HTTP 长轮询
-server.py（Python 标准库，无第三方依赖，不转发对局数据）
+房主浏览器 ──房主 ──┐
+客机A  客机B  客机C  ┴─ 房间大厅：WebRTC DataChannel（房主浏览器管理选边/准备/换船）
+        │
+        │  战斗阶段：WebSocket  ws://<网关IP>:8766/ws?battle=<id>&player=<cid>
+        │  ↑ 输入 {t:'in'} / 指令 {t:'c'}     ↓ 20 Hz 快照 {t:'s', ts, s, w, air?, fx?}
+        ▼
+  authority.mjs（运行在 server.py 所在机器，Node.js，与房主无关）
+    固定 60 Hz：Battle.fixedUpdate → Warship / Weapons / AirSystem / 损管 / 胜负判定
+    NetHost：控制每位玩家的战舰，20 Hz 广播整场快照
+
+  server.py（Python 标准库，8765）：静态文件 + 房间列表/4 位房间码/信令长轮询
 ```
 
-- **发现与房间**：`server.py` 维护内存房间表；房主 `POST /api/rooms` 拿到 4 位房间码；客机 `POST /api/rooms/<code>/join` 加入；所有成员用 `GET /api/rooms/<code>/poll?cid=&since=&timeout=` 长轮询接收房间事件（`join` / `leave` / `sig` / `closed`）。心跳即长轮询本身（客机 28 s 超时、房主 24 s 超时）。
-- **建连**：房主收到新成员事件后为每位客机创建 `RTCPeerConnection`（`iceServers: []`，仅局域网主机候选，不依赖 STUN/TURN）和可靠有序的 DataChannel `naval`，生成 Offer；通过 `signal` 接口把 SDP 交给客机，客机回复 Answer；双方直连。
-- **大厅**：连上 DataChannel 后客机发 `hello`（昵称 + 序列化战舰），房主广播 `room` 状态（成员、队伍、准备、战舰摘要）；客机的选边 / 准备 / 换船等请求也走这条 DataChannel，由房主裁决后广播。
-- **开局**：房主下发 `go`（roster：id/name/team）与每位其他玩家的 `sd`（完整战舰数据）；各端按**同一份 roster 顺序**创建完全相同编号与顺序的 `ships` 数组，客机收齐所有 `sd` 后同一时刻进入战斗。
-- **同步**：客机把按键、手动操控的武器 id、瞄准角、开火状态等作为 `{t:'in', ...}` 发往房主（状态变化立即发，否则 30 Hz 瞄准中 / 约 11 Hz 待机）；房主用这份输入驱动**客机那艘船**（与本地玩家走同一套 `applyPilotInput` / `aimShipWeapon` 逻辑），每 20 Hz 向所有客机广播**整场世界的快照** `{t:'s', ts, s, w, air?, fx?}`（全部舰船姿态 + 方块存活/弹药/血量/冷却 + 炮塔角度 + 所有飞行中弹药 + 舰载机 + 特效/音效事件）。
-- **表现**：客机不跑权威物理，只按收到的主机关键帧做插值（统一延迟 90 ms）+ 有限外推渲染；自己的船也一样从快照插值——没有客户端预测 / 回滚。
-- **结算与续局**：房主判定胜负后给每位客机发 `end`（按各自队伍给 win/reason/stats）；结算后保留连接，全员准备即在同一房间开下一局。
+- **发现与房间（沿用旧流程）**：`server.py` 维护内存房间表；房主 `POST /api/rooms` 拿到 4 位房间码；客机 `POST /api/rooms/<code>/join` 加入；所有成员用 `GET /api/rooms/<code>/poll?...` 长轮询接收房间事件（`join` / `leave` / `sig` / `closed`）。房主浏览器与客机之间仍通过 WebRTC DataChannel 交换大厅消息（`hello` / `room` / `pick` / `rdy` / `ship` / `back`）。
+- **开局**：房主点「开始战斗」后，房主浏览器把 roster 与全部玩家的战舰数据 `POST` 给权威服务的 `http://<网关IP>:8766/api/battles`，拿到 `battleId`；随后经 DataChannel 下发 `go`（带 `auth:{battleId, port}`）和每位玩家的 `sd`。**所有玩家（包括房主）**都用 `WsSession` 连接 `ws://<网关IP>:8766/ws?battle=<battleId>&player=<cid>`，加载同一份 roster，作为 `NetGuest` 渲染端进入战斗。
+- **权威模拟（本机 = 网关机器）**：`authority.mjs` 在服务器进程里 `new Battle({headless:true, net:{role:'server', players}})` —— 只建场景图与物理，不创建 WebGL/HUD。`setInterval` 以 60 Hz 调 `Battle.fixedUpdate`，用 `NetHost.controlGuest` 按玩家输入驱动每一艘舰；`NetHost.tick` 以 20 Hz 向所有 WebSocket 会话发快照。
+- **同步**：输入消息 `{t:'in', ...}` 与指令 `{t:'c', ...}` 的格式、客户端 `NetGuest` 的快照应用与 90 ms 插值、`_shipSnap` 增量压缩、`captureNet` 弹药快照、舰载机快照、`fx` 特效/音效重放 —— **与旧版完全相同**，只是传输层从 DataChannel 换成了 WebSocket（不分片、不受 256 KB 限制）。浏览器不再有 `NetHost`；房主浏览器也是 `NetGuest`。
+- **房主无关**：房主只是普通客户端。房主中途关闭页面 → 他的战舰由权威服务标记离场（`_netLeft`），其余玩家继续对局，最后照常收到 `end` 结算；大厅随之关闭（不能「再来一局」，续局/大厅管理仍由房主浏览器负责）。若只是房主浏览器卡顿/切后台，模拟不受影响（模拟在网关机器上）。
+- **旧版兼容**：`python server.py --no-authority` 时 `/api/ping` 的 `authority.ok=false`，`hostStartBattle` 回退旧版「房主浏览器权威 + WebRTC 直连」，仅适合局域网，且房主即服务器。
 
 ## 测试
 
@@ -299,12 +312,14 @@ cd boat\boat\test
 npm install                    # 安装 puppeteer-core（package.json 已有依赖声明）
 node e2e.mjs                   # 冒烟：打开菜单 / 进入船坞并截图到 test/shots/
 node e2e_full.mjs              # 端到端全流程：船坞、第一人称武器、战术界面、暂停、结算
-node e2e_lan.mjs               # 多人多队联机端到端（3 个独立浏览器：房主 + 2 客机）
+node e2e_authority.mjs         # 服务器权威联机端到端：双浏览器经 authority.mjs 对战；房主退出对局继续并结算
+node e2e_lan.mjs               # 旧版 WebRTC 房主权威联机端到端（需 python server.py --no-authority）
 node sim.mjs                   # 无渲染手动步进 150 秒多舰交火模拟
 ```
 
-- Chrome 路径大多硬编码为 `C:/Program Files/Google/Chrome/Application/chrome.exe`；`e2e_lan.mjs` 可用环境变量 `CHROME_PATH` 指定，`e2e.mjs` 可用 `TEST_URL` 覆盖页面地址。
-- 测试覆盖：船坞拖拽建造、保存/导入导出、弹道与命中、进水与沉没、CIWS 拦截、飞机/航母、自动射击、雷达与尾迹、多舰性能、联机大厅/房间规则/快照同步/掉线处理等。
+- Chrome 路径大多硬编码为 `C:/Program Files/Google/Chrome/Application/chrome.exe`；`e2e_lan.mjs` / `e2e_authority.mjs` 可用环境变量 `CHROME_PATH` 指定，`e2e.mjs` 可用 `TEST_URL`、`e2e_authority.mjs` 可用 `BOAT_BASE` 覆盖页面地址。
+- 测试覆盖：船坞拖拽建造、保存/导入导出、弹道与命中、进水与沉没、CIWS 拦截、飞机/航母、自动射击、雷达与尾迹、多舰性能、联机大厅/房间规则/快照同步/掉线处理等；`e2e_authority.mjs` 额外验证服务器权威模拟、双方输入经网关生效、房主掉线后对局继续并正常结算。
+- `e2e_lan.mjs` / `e2e_net_rules.mjs` / `e2e_bigship.mjs` / `e2e_saves_origin.mjs` 等联机回归脚本验证的是**旧版房主权威 WebRTC 路径**（例如它们断言房主端存在 `netHost`），运行前请用 `python server.py --no-authority` 启动网关；默认服务器权威路径由 `e2e_authority.mjs` 覆盖。
 - 截图输出到 `test/shots/`（另有少量历史产物在 `test/test/shots/`），这些**生成的产物已在 `.gitignore` 中忽略**，不入库。
 
 ## 存档与本地数据
@@ -317,18 +332,20 @@ node sim.mjs                   # 无渲染手动步进 150 秒多舰交火模拟
 | `boat-lan-server` | 上次使用的联机服务器地址（`host:port`） |
 
 - 「我的存档」支持把全部存档导出为一个 JSON 文件，以及从 JSON 导入（换打开地址或换电脑不会丢船）。
-- 这些数据只保存在浏览器本地，不会上传到任何服务器；联机时战舰数据只在玩家之间通过 WebRTC 数据通道交换。
+- 这些数据只保存在浏览器本地，不会上传到任何服务器；联机时战舰数据在开局时由房主浏览器交给网关的权威战斗服务（并由其通过 WebSocket 分发给各端），大厅阶段通过房主的 WebRTC 数据通道转发。
 
 ## 开源许可
 
 - 本项目以 **[GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)** 开源。
 - 你可以自由使用、修改和分发本项目的代码；如果你分发修改后的版本，或通过网络向用户提供修改后的版本，须按 AGPL-3.0 的要求向用户提供对应的完整源代码。
 - 第三方组件保留其原始许可：[Three.js](https://threejs.org/) r188（`lib/three.module.js`、`lib/three.core.js` 与 `vendor/addons/` 下的官方 addons，MIT License，见 [`lib/LICENSE`](lib/LICENSE)）；`test/` 使用的 `puppeteer-core`（Apache-2.0，仅开发期依赖，不随项目分发）。
-- 除此之外游戏本体没有第三方运行时依赖，不加载任何 CDN / 外链资源，可完全离线运行（README 顶部的许可证徽章为 shields.io 图片，仅文档展示用）。
+- 联机权威战斗服务使用 [`ws`](https://github.com/websockets/ws)（MIT License，Node.js 依赖，`npm install` 安装，仅服务端联机对战需要）。
+- 除此之外单机游戏本体没有第三方运行时依赖，不加载任何 CDN / 外链资源，可完全离线运行（README 顶部的许可证徽章为 shields.io 图片，仅文档展示用）。
 
 ## 已知事项
 
 - 版本号 `v0.1.0` 同时出现在 `index.html`、`js/main.js`（`app.version`）与 HUD 中；所有模块的 import 使用 `?v=0.1.0`，升级版本时需一并修改。
 - 外层目录 `boat/boat/` 比项目根多嵌套了一层；`test/test/shots/` 里是早先运行时留下的重复截图。
 - 英文名统一为 **Iron Sea**（中文名仍为「钢铁怒海」）。联机探活 `/api/ping` 的 `app` 字段为 `iron-sea-signal`；存档导出文件的 `app` 字段为 `iron-sea-saves`（导入时不校验该字段）。
-- 联机依赖局域网内主机候选直连（`iceServers: []`），跨 NAT / 跨公网不在当前设计范围内。
+- **联机默认是服务器权威**：战斗模拟在网关机器上的 Node.js 服务 `authority.mjs` 里运行，通过 WebSocket（默认 8766/tcp）同步；大厅/选边/准备/再来一局仍由房主浏览器经 WebRTC DataChannel 管理。公网部署需开放 8765/tcp 与 8766/tcp；如使用 HTTPS 反向代理，请用 `AUTHORITY_PUBLIC_URL` 指定外部可访问的权威服务地址并相应配置 TLS/`wss://`。
+- 旧版兼容模式（`--no-authority`）仍依赖局域网主机候选直连（`iceServers: []`），跨 NAT / 跨公网不在其设计范围内。
