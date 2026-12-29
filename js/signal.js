@@ -27,7 +27,7 @@ export class Signal {
     let j = null;
     try { j = await r.json(); } catch (e) { }
     if (!r.ok) return { ok: false, url, reason: 'HTTP ' + r.status + (r.status === 404 ? '（该地址没有联机接口，可能不是 server.py 提供的页面）' : '') };
-    if (!j || !j.ok || j.app !== 'steel-sea-signal') return { ok: false, url, reason: '返回内容不是联机服务器（该地址可能被其它网页服务占用）' };
+    if (!j || !j.ok || j.app !== 'iron-sea-signal') return { ok: false, url, reason: '返回内容不是联机服务器（该地址可能被其它网页服务占用）' };
     return { ok: true, url, app: j.app, version: j.version };
   }
   async ping() {

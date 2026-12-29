@@ -32,10 +32,10 @@ const app = {
     this.version = 'v1.29';
     if (!document.getElementById('build-tag')) {
       const tag = document.createElement('div');
-      tag.id = 'build-tag'; tag.textContent = `钢铁怒海 ${this.version} · 真实海战`;
+      tag.id = 'build-tag'; tag.textContent = `Iron Sea · 钢铁怒海 ${this.version} · 真实海战`;
       document.body.appendChild(tag);
     }
-    console.log('[钢铁怒海] 构建版本', this.version);
+    console.log('[Iron Sea] 构建版本', this.version);
 
     // 音效需要用户手势才能启动
     const kick = () => { if (!this.sfxReady) { this.sfx.init(); this.sfxReady = true; } this.sfx.resume(); };

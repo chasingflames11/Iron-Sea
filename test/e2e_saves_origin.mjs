@@ -156,7 +156,7 @@ let tmpFile = '';
 try {
   // 信令服务器在线
   let pingOk = false;
-  try { const r = await fetch(SIGNAL + '/api/ping'); const j = await r.json(); pingOk = !!(j && j.ok && j.app === 'steel-sea-signal'); } catch (e) { }
+  try { const r = await fetch(SIGNAL + '/api/ping'); const j = await r.json(); pingOk = !!(j && j.ok && j.app === 'iron-sea-signal'); } catch (e) { }
   ok('房主信令服务器（8765）在线', pingOk, SIGNAL);
   if (!pingOk) throw new Error('请先运行 python server.py --port 8765');
 

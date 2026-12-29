@@ -123,7 +123,7 @@ const BUILD_SHIPS = async () => {
 let H, G, bH, bG;
 try {
   let pingOk = false;
-  try { const r = await fetch(BASE + '/api/ping'); const j = await r.json(); pingOk = !!(j && j.ok && j.app === 'steel-sea-signal'); } catch (e) { }
+  try { const r = await fetch(BASE + '/api/ping'); const j = await r.json(); pingOk = !!(j && j.ok && j.app === 'iron-sea-signal'); } catch (e) { }
   ok('联机服务器在线', pingOk, BASE);
   if (!pingOk) throw new Error('请先运行 python server.py --port 8765');
 

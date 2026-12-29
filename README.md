@@ -1,27 +1,33 @@
-# 钢铁怒海 · 3D 方块海战
+# Iron Sea · 钢铁怒海 — 3D 方块海战
 
-> **VOXEL NAVAL WARFARE** —— 用方块亲手造一艘战舰，然后驶入炮火与浪涛之中。
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-《钢铁怒海》是一款纯浏览器运行的 3D 体素海战游戏：在船坞里用 30 种方块搭出自己的战舰，实时预测浮力、吃水、稳性与火力，然后和「AI 自主设计」的舰队或局域网里的真人玩家开战。每一块方块都有独立强度，可以被真实地打碎——装甲破了会进水，进水会倾斜，倾斜到极限就倾覆沉没。
+![Iron Sea（钢铁怒海）游戏主菜单](docs/screenshots/hero.png)
+
+> **IRON SEA · VOXEL NAVAL WARFARE** —— 用方块亲手造一艘战舰，然后驶入炮火与浪涛之中。
+
+**Iron Sea（钢铁怒海）** 是一款纯浏览器运行的 3D 体素海战游戏：在船坞里用 30 种方块搭出自己的战舰，实时预测浮力、吃水、稳性与火力，然后和「AI 自主设计」的舰队或局域网里的真人玩家开战。每一块方块都有独立强度，可以被真实地打碎——装甲破了会进水，进水会倾斜，倾斜到极限就倾覆沉没。
+
+本项目以 **AGPL-3.0** 开源，欢迎 Star、Issue 与 PR。
 
 - **当前版本**：v1.29（`index.html`、`js/main.js` 与 HUD 中显示的版本号）
 - **技术栈**：原生 ES Module（无打包、无构建步骤）+ 本地化的 Three.js r188 + Python 3 标准库信令服务器
 - **联机**：WebRTC DataChannel，房主权威的星型拓扑，最多 8 人、2~6 支队伍
 - **运行依赖**：浏览器端零依赖；联机/静态服务只需 Python 3
+- **开源许可**：GNU AGPL-3.0（见 [LICENSE](LICENSE)）
 
 ## 界面截图
 
-| 主菜单 | 船坞（建造 + 实时性能预测） |
+| 船坞（建造 + 实时性能预测） | 战斗画面 |
 | --- | --- |
-| ![主菜单](docs/screenshots/menu.png) | ![船坞](docs/screenshots/builder.png) |
+| ![船坞](docs/screenshots/builder.png) | ![战斗画面](docs/screenshots/battle.png) |
 
-![战斗画面](docs/screenshots/battle.png)
-
-> 截图取自 `test/shots/` 目录中的历史测试截图，HUD 上可能显示旧版本号（如 v1.26），当前源码版本为 v1.29。
+> 头图（主菜单，含中文名「钢铁怒海」）与以上截图均由当前 v1.29 源码实机截取；`test/shots/` 中的其他历史测试截图不入库。
 
 ## 目录
 
 - [核心特性](#核心特性)
+- [界面截图](#界面截图)
 - [快速开始](#快速开始)
 - [操作说明](#操作说明)
 - [项目结构](#项目结构)
@@ -29,7 +35,7 @@
 - [局域网联机](#局域网联机)
 - [测试](#测试)
 - [存档与本地数据](#存档与本地数据)
-- [第三方依赖与许可](#第三方依赖与许可)
+- [开源许可](#开源许可)
 
 ## 核心特性
 
@@ -124,7 +130,7 @@ python server.py --port 9000
    - 至少 2 人、至少 2 支队伍有玩家、所有战舰有效且不可沉没，才能开始。
 5. 对局中房主浏览器就是权威服务器，其它玩家通过 WebRTC 数据通道直连房主。
 
-> 如果其他设备打不开，请检查是否同一局域网、房主电脑命令行窗口是否还在运行、Windows 防火墙是否放行 Python / 8765 端口。客机的页面地址以 `http://` 访问时，`/api/ping` 应返回 `{"ok": true, "app": "steel-sea-signal", ...}`。
+> 如果其他设备打不开，请检查是否同一局域网、房主电脑命令行窗口是否还在运行、Windows 防火墙是否放行 Python / 8765 端口。客机的页面地址以 `http://` 访问时，`/api/ping` 应返回 `{"ok": true, "app": "iron-sea-signal", ...}`。
 
 ## 操作说明
 
@@ -170,6 +176,7 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 ├── index.html                     主页面：菜单 / 船坞 / 配置 / 战斗 HUD / 结算 / 联机弹窗
 ├── server.py                      静态文件 + 房间信令服务器（纯标准库，默认端口 8765）
 ├── README.md                      本文件
+├── LICENSE                        开源许可证（GNU AGPL-3.0 全文）
 ├── .gitignore
 ├── css/
 │   └── style.css                  全部界面样式
@@ -196,12 +203,14 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 ├── lib/                           Three.js r188 核心（three.module.js / three.core.js，MIT）
 ├── docs/
 │   ├── LAN_MULTIPLAYER.md         联机原理与协议详解
+│   ├── GITHUB_RELEASE.md          GitHub 仓库简介、Topics 与首次推送说明
 │   └── screenshots/               README 使用的界面截图
 ├── vendor/addons/                 Three.js 官方 addons（postprocessing / shaders / utils / environments）
 ├── test/                          Puppeteer 自动化测试与模拟脚本、截图产物（产物不入库）
 │   ├── package.json / package-lock.json
 │   ├── e2e_*.mjs                  端到端测试（建造、战斗、毁伤、联机等）
 │   ├── sim*.mjs / dbg_*.mjs       数值模拟 / 调试脚本
+│   ├── shot_readme.mjs            重新截取 README 头图（主菜单实机截图）
 │   └── shots/                     测试截图输出目录（git 忽略）
 └── __pycache__/                   Python 缓存（git 忽略）
 ```
@@ -310,15 +319,16 @@ node sim.mjs                   # 无渲染手动步进 150 秒多舰交火模拟
 - 「我的存档」支持把全部存档导出为一个 JSON 文件，以及从 JSON 导入（换打开地址或换电脑不会丢船）。
 - 这些数据只保存在浏览器本地，不会上传到任何服务器；联机时战舰数据只在玩家之间通过 WebRTC 数据通道交换。
 
-## 第三方依赖与许可
+## 开源许可
 
-- [Three.js](https://threejs.org/) r188（`lib/three.module.js`、`lib/three.core.js` 与 `vendor/addons/` 下的官方 addons，MIT License，见 [`lib/LICENSE`](lib/LICENSE)）。
-- `test/` 的自动化测试使用 `puppeteer-core`（Apache-2.0，仅开发期依赖）。
-- 除此之外没有第三方运行时依赖，没有任何 CDN / 外链资源，可完全离线运行。
+- 本项目以 **[GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)** 开源。
+- 你可以自由使用、修改和分发本项目的代码；如果你分发修改后的版本，或通过网络向用户提供修改后的版本，须按 AGPL-3.0 的要求向用户提供对应的完整源代码。
+- 第三方组件保留其原始许可：[Three.js](https://threejs.org/) r188（`lib/three.module.js`、`lib/three.core.js` 与 `vendor/addons/` 下的官方 addons，MIT License，见 [`lib/LICENSE`](lib/LICENSE)）；`test/` 使用的 `puppeteer-core`（Apache-2.0，仅开发期依赖，不随项目分发）。
+- 除此之外游戏本体没有第三方运行时依赖，不加载任何 CDN / 外链资源，可完全离线运行（README 顶部的许可证徽章为 shields.io 图片，仅文档展示用）。
 
 ## 已知事项
 
 - 版本号 `v1.29` 同时出现在 `index.html`、`js/main.js`（`app.version`）与 HUD 中；所有模块的 import 使用 `?v=29`，升级版本时需一并修改。
 - 外层目录 `boat/boat/` 比项目根多嵌套了一层；`test/test/shots/` 里是早先运行时留下的重复截图。
-- 仓库暂无 LICENSE 文件（仅包含 Three.js 的 MIT 许可）；如要开源请自行补充项目许可证。
+- 英文名统一为 **Iron Sea**（中文名仍为「钢铁怒海」）。联机探活 `/api/ping` 的 `app` 字段为 `iron-sea-signal`；存档导出文件的 `app` 字段为 `iron-sea-saves`（导入时不校验该字段）。
 - 联机依赖局域网内主机候选直连（`iceServers: []`），跨 NAT / 跨公网不在当前设计范围内。

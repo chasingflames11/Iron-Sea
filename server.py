@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""钢铁怒海 · 局域网联机服务器（静态文件 + 房间信令）
+"""Iron Sea（钢铁怒海）· 局域网联机服务器（静态文件 + 房间信令）
 
 用法：
     python server.py                # 监听 0.0.0.0:8765
@@ -334,7 +334,7 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(u.query)
         try:
             if p == '/api/ping':
-                return self._json({'ok': True, 'app': 'steel-sea-signal', 'version': 1, 'rooms': len(HUB.rooms)})
+                return self._json({'ok': True, 'app': 'iron-sea-signal', 'version': 1, 'rooms': len(HUB.rooms)})
             if p == '/api/rooms':
                 return self._json(HUB.list_rooms())
             parts = [x for x in p.split('/') if x]
@@ -410,13 +410,13 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='钢铁怒海 局域网联机服务器')
+    ap = argparse.ArgumentParser(description='Iron Sea（钢铁怒海）局域网联机服务器')
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8765')))
     ap.add_argument('--host', default='0.0.0.0')
     args = ap.parse_args()
     httpd = Server((args.host, args.port), Handler)
     print('=' * 56)
-    print('钢铁怒海 · 局域网联机服务器已启动')
+    print('Iron Sea（钢铁怒海）· 局域网联机服务器已启动')
     print('  本机访问:   http://127.0.0.1:%d/index.html' % args.port)
     for ip in lan_ips():
         print('  局域网访问: http://%s:%d/index.html' % (ip, args.port))

@@ -86,7 +86,7 @@ export function exportData(names) {
   const pick = {};
   const list = (names && names.length) ? names : Object.keys(o);
   for (const n of list) if (o[n]) pick[n] = o[n];
-  return { app: 'steel-sea-saves', version: SAVE_VERSION, exportedAt: Date.now(), saves: pick };
+  return { app: 'iron-sea-saves', version: SAVE_VERSION, exportedAt: Date.now(), saves: pick };
 }
 
 function cleanBlock(b, i) {

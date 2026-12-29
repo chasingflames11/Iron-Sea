@@ -1,4 +1,4 @@
-# 《钢铁怒海》局域网联机原理与协议详解
+# 《钢铁怒海》（Iron Sea）局域网联机原理与协议详解
 
 本文基于当前源码（v1.29）逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
 
@@ -69,7 +69,7 @@
 
 | 方法 & 路径 | 请求体 / 参数 | 成功响应 | 说明 |
 | --- | --- | --- | --- |
-| `GET /api/ping` | — | `{ok:true, app:"steel-sea-signal", version:1, rooms:n}` | 客户端探活并校验「确实是我们这个联机服务器」 |
+| `GET /api/ping` | — | `{ok:true, app:"iron-sea-signal", version:1, rooms:n}` | 客户端探活并校验「确实是我们这个联机服务器」 |
 | `GET /api/rooms` | — | `{ok:true, rooms:[{code, host, count, max, created}]}` | 房间列表（按创建时间倒序） |
 | `POST /api/rooms` | `{cid, name}` | `{ok:true, code, seq, host:{id,name}}` | 创建房间 → 4 位房间码（房主自己成为第一个成员） |
 | `POST /api/rooms/<code>/join` | `{cid, name}` | `{ok:true, code, seq, host, count, max}` | 加入房间（满 8 人拒绝；房主无需加入自己） |
@@ -92,7 +92,7 @@
 
 `Signal` 类（`this.base` 为空 = 与页面同源；或用户在弹窗里填的 `boat-lan-server`）封装了以上 API：
 
-- `probe()`：请求 `/api/ping`，校验 `j.ok && j.app === 'steel-sea-signal'`，失败时给出具体原因（网络错误 / HTTP 404 / 不是本服务器）供界面提示。
+- `probe()`：请求 `/api/ping`，校验 `j.ok && j.app === 'iron-sea-signal'`，失败时给出具体原因（网络错误 / HTTP 404 / 不是本服务器）供界面提示。
 - `listRooms() / createRoom() / joinRoom() / signal()`：普通 `fetch`。
 - `leaveRoom(code,cid)`：用 `navigator.sendBeacon` 发 `leave`——页面 `beforeunload` 时也能送达。
 - `startPoll(code,cid,since,{onEvent,onClosed})`：`while` 循环 `fetch(.../poll?timeout=12)`（`AbortController` 可中断）；用 `seq` 记录已读游标；网络错误等 1 s 重试；`j.closed / notFound / not_in_room` → `onClosed`；否则把 `j.events` 逐个交给 `onEvent`，并把 `seq` 推进到 `j.seq`。
