@@ -46,9 +46,9 @@ try {
   const resA = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const D = await import('./js/data.js?v=0.1.3');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.3');
+    const D = await import('./js/data.js?v=0.1.4');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.4');
     const app = window.__app;
     const out = {};
     const SPECS = ['light', 'std', 'heavy'];
@@ -113,14 +113,24 @@ try {
       ciwsStdVsHeavy: D.interceptChance('ciws', { spec: 'std' }, 1.12),
       clampHi: D.interceptChance('ciws', { spec: 'heavy' }, 1.12),
       clampLo: D.interceptChance('ciws', { spec: 'light' }, 0.01),
+      stack2: D.combinedInterceptChance('ciws', [{ spec: 'std' }, { spec: 'std' }], 1),
+      stack3: D.combinedInterceptChance('ciws', [{ spec: 'std' }, { spec: 'std' }, { spec: 'std' }], 1),
+      stackAA2: D.combinedInterceptChance('aa', [{ spec: 'std' }, { spec: 'std' }], 1),
+      stackSAM2: D.combinedInterceptChance('sam', [{ spec: 'std' }, { spec: 'std' }], 1),
+      stackHi: D.combinedInterceptChance('ciws', [{ spec: 'std' }, { spec: 'std' }, { spec: 'std' }, { spec: 'std' }, { spec: 'std' }, { spec: 'std' }], 1),
+      stackSingle: D.combinedInterceptChance('ciws', [{ spec: 'std' }], 1),
     };
     out.pk = pk;
-    okc('A5 拦截成功率（对标准来袭弹）：近防炮 66%/80%/89%，防空炮 60%/74%/84%，防空导弹 62%/76%/86%；轻弹被拦 ×0.88、重弹 ×1.12，限制在 2%~97%',
-      Math.abs(pk.ciws[0] - 0.66) < 1e-9 && Math.abs(pk.ciws[1] - 0.80) < 1e-9 && Math.abs(pk.ciws[2] - 0.89) < 1e-9 &&
+    okc('A5 单座拦截成功率（对标准来袭弹）：近防炮 34%/45%/56%（已下调），防空炮 60%/74%/84%，防空导弹 62%/76%/86%；轻弹被拦 ×0.88、重弹 ×1.12，限制在 2%~97%',
+      Math.abs(pk.ciws[0] - 0.34) < 1e-9 && Math.abs(pk.ciws[1] - 0.45) < 1e-9 && Math.abs(pk.ciws[2] - 0.56) < 1e-9 &&
       Math.abs(pk.aa[0] - 0.60) < 1e-9 && Math.abs(pk.aa[1] - 0.74) < 1e-9 && Math.abs(pk.aa[2] - 0.84) < 1e-9 &&
       Math.abs(pk.sam[0] - 0.62) < 1e-9 && Math.abs(pk.sam[1] - 0.76) < 1e-9 && Math.abs(pk.sam[2] - 0.86) < 1e-9 &&
-      Math.abs(pk.ciwsStdVsLight - 0.704) < 1e-9 && Math.abs(pk.ciwsStdVsHeavy - 0.896) < 1e-9 &&
-      Math.abs(pk.clampHi - 0.97) < 1e-9 && Math.abs(pk.clampLo - 0.02) < 1e-9, pk);
+      Math.abs(pk.ciwsStdVsLight - 0.396) < 1e-9 && Math.abs(pk.ciwsStdVsHeavy - 0.504) < 1e-9 &&
+      Math.abs(pk.clampHi - 0.6272) < 1e-9 && Math.abs(pk.clampLo - 0.02) < 1e-9, pk);
+    okc('A5b 多座同型防空联合拦截率 = 1-∏(1-单座率)：近防炮标准 1座45% / 2座69.75% / 3座83.36% / 6座封顶97%；防空炮2座93.24%、防空导弹2座94.24%',
+      Math.abs(pk.stackSingle - 0.45) < 1e-9 && Math.abs(pk.stack2 - 0.6975) < 1e-9 && Math.abs(pk.stack3 - 0.833625) < 1e-9 &&
+      Math.abs(pk.stackAA2 - 0.9324) < 1e-9 && Math.abs(pk.stackSAM2 - 0.9424) < 1e-9 && Math.abs(pk.stackHi - 0.97) < 1e-9,
+      { s1: pk.stackSingle, s2: pk.stack2, s3: pk.stack3, aa2: pk.stackAA2, sam2: pk.stackSAM2, hi: pk.stackHi });
 
     // 整舰重量随弹药规格变化
     function shipWithAmmo(spec) {
@@ -144,7 +154,7 @@ try {
     // ---- B. tryIntercept 概率判定与共享骰子 ----
     app.ais = [];
     app.showScreen('battle');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
     app.battle = new Battle(app, { playerSd: makeShip(3, 7, 'P'), ais: [{ tier: 3, ally: false, name: 'E', sd: makeShip(3, 8, 'E') }] });
     const bt = app.battle; bt.paused = true; bt.active = false;
     const wpn = bt.weapons;
@@ -182,7 +192,7 @@ try {
     }
     {
       // 同一枚来袭弹再次进入（不同对象）仍共享缓存；新一枚导弹重新判定
-      Math.random = () => 0.5;
+      Math.random = () => 0.1;
       const tgt = { vuln: 1 };
       const A1 = { id: 1, owner: { id: 'S4' }, srcId: 41, srcParams: { spec: 'std' } };
       const A2 = { id: 2, owner: { id: 'S4' }, srcId: 42, srcParams: { spec: 'std' } };
@@ -193,6 +203,42 @@ try {
       okc('B3 同一枚来袭弹共享结果，新一枚来袭弹独立判定（返回 true 且各有 1 条记录）',
         p1 === true && p2 === true && p3 === true && tgt._interceptRolls.size === 1 && tgt2._interceptRolls.size === 1, out.shareNew);
     }
+    // 多座同型防空系统联合拦截：存活/有弹/未关自动/在射程内的同型炮位一起参与，综合成功率 = 1-∏(1-pk_i)
+    function sampleShipRate(defType, mounts, n, seed, targetPos) {
+      const o = Math.random; Math.random = mulberry32(seed);
+      let hit = 0;
+      for (let i = 0; i < n; i++) {
+        const blocks = mounts.map((m, k) => ({ id: 100 + k, type: defType, alive: m.alive !== false, ammo: m.ammo ?? 100, autoOn: m.autoOn !== false, params: { spec: m.spec || 'std', radar: m.radar ?? 44 } }));
+        const ship = { id: 'MS' + i, x: 0, z: 0, L: 60, blocks };
+        const w = { id: i, owner: ship, srcId: 100, srcParams: blocks[0].params };
+        const tgt = { vuln: 1, pos: targetPos || { x: 10, y: 5, z: 0 } };
+        if (wpn.tryIntercept(w, tgt, defType)) hit++;
+      }
+      Math.random = o;
+      return +(hit / n).toFixed(3);
+    }
+    const nearR = (v, e, tol = 0.06) => Math.abs(v - e) <= tol;
+    const N6 = 800;
+    const sy = {
+      ciws1: sampleShipRate('ciws', [{ spec: 'std' }], N6, 5101),
+      ciws2: sampleShipRate('ciws', [{ spec: 'std' }, { spec: 'std' }], N6, 5102),
+      ciws3: sampleShipRate('ciws', [{ spec: 'std' }, { spec: 'std' }, { spec: 'std' }], N6, 5103),
+      ciwsMix: sampleShipRate('ciws', [{ spec: 'light' }, { spec: 'heavy' }], N6, 5104),
+      oneDead: sampleShipRate('ciws', [{ spec: 'std' }, { spec: 'std', alive: false }], N6, 5105),
+      oneNoAmmo: sampleShipRate('ciws', [{ spec: 'std' }, { spec: 'std', ammo: 0 }], N6, 5106),
+      oneAutoOff: sampleShipRate('ciws', [{ spec: 'std' }, { spec: 'std', autoOn: false }], N6, 5107),
+      outOfRange: sampleShipRate('ciws', [{ spec: 'std' }, { spec: 'std' }], N6, 5108, { x: 500, y: 5, z: 0 }),
+      aa2: sampleShipRate('aa', [{ spec: 'std' }, { spec: 'std' }], N6, 5109),
+      sam2: sampleShipRate('sam', [{ spec: 'std' }, { spec: 'std' }], N6, 5110),
+    };
+    out.stacking = { ...sy, expect: { ciws1: 0.45, ciws2: 0.6975, ciws3: 0.833625, ciwsMix: 0.7096, sole: 0.45, aa2: 0.9324, sam2: 0.9424 } };
+    okc('B6 多座同型防空联合拦截：1座近防炮≈45%，2座≈70%，3座≈83%，轻+重混装≈71%；多座一起工作拦截率显著高于单座',
+      nearR(sy.ciws1, 0.45) && nearR(sy.ciws2, 0.6975) && nearR(sy.ciws3, 0.833625) && nearR(sy.ciwsMix, 0.7096) &&
+      sy.ciws2 > sy.ciws1 + 0.15 && sy.ciws3 > sy.ciws2 + 0.08, sy);
+    okc('B7 不参与拦截的炮位不计入联合拦截：被毁 / 无弹 / 关闭自动 / 超出射程的同型炮位不提升概率（退回单座≈45%）；2座防空炮≈93%、2座防空导弹≈94%',
+      nearR(sy.oneDead, 0.45) && nearR(sy.oneNoAmmo, 0.45) && nearR(sy.oneAutoOff, 0.45) && nearR(sy.outOfRange, 0.45) &&
+      nearR(sy.aa2, 0.9324) && nearR(sy.sam2, 0.9424), sy);
+
     // 概率分布（固定种子，样本 600）
     function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
     function sampleRate(defType, spec, vuln, n, seed) {
@@ -214,15 +260,15 @@ try {
       sam: SPECS.map((k, i) => +sampleRate('sam', k, 1, N, 3001 + i).toFixed(3)),
       ciwsVsLight: +sampleRate('ciws', 'std', 0.88, N, 4001).toFixed(3),
       ciwsVsHeavy: +sampleRate('ciws', 'std', 1.12, N, 4002).toFixed(3),
-      expect: { ciws: [0.66, 0.80, 0.89], aa: [0.60, 0.74, 0.84], sam: [0.62, 0.76, 0.86], vsLight: 0.704, vsHeavy: 0.896 },
+      expect: { ciws: [0.34, 0.45, 0.56], aa: [0.60, 0.74, 0.84], sam: [0.62, 0.76, 0.86], vsLight: 0.396, vsHeavy: 0.504 },
     };
-    const near = (v, e, tol = 0.05) => Math.abs(v - e) <= tol;
+    const near = (v, e, tol = 0.06) => Math.abs(v - e) <= tol;
     const R = out.rates;
-    okc('B4 实际掷骰频率与设计成功率一致（600 次样本，误差 ≤5%）：近防炮 66/80/89%、防空炮 60/74/84%、防空导弹 62/76/86%；对轻弹 70.4%、对重弹 89.6%',
+    okc('B4 实际掷骰频率与设计成功率一致（600 次样本，误差 ≤6%）：近防炮 34/45/56%、防空炮 60/74/84%、防空导弹 62/76/86%；对轻弹 39.6%、对重弹 50.4%',
       R.ciws.every((v, i) => near(v, R.expect.ciws[i])) && R.aa.every((v, i) => near(v, R.expect.aa[i])) && R.sam.every((v, i) => near(v, R.expect.sam[i])) &&
       near(R.ciwsVsLight, R.expect.vsLight) && near(R.ciwsVsHeavy, R.expect.vsHeavy), R);
-    okc('B5 轻弹明显更容易突防、重弹更难被拦（近防炮对轻弹 ≈70% vs 对重弹 ≈90%，差距 ≥10 个百分点）',
-      R.ciwsVsHeavy - R.ciwsVsLight > 0.10, { light: R.ciwsVsLight, heavy: R.ciwsVsHeavy });
+    okc('B5 轻弹更容易突防、重弹更难被拦（近防炮对轻弹 ≈40% vs 对重弹 ≈50%，差距 ≥6 个百分点）',
+      R.ciwsVsHeavy - R.ciwsVsLight > 0.06, { light: R.ciwsVsLight, heavy: R.ciwsVsHeavy });
     bt.dispose(); app.showScreen('menu'); app.ais = [];
     Math.random = orig;
 
@@ -291,17 +337,17 @@ try {
     }
     out.ui = ui;
     const u = out.ui;
-    okc('E1 建造器详情：VLS 规格三按钮（轻型/标准/重型），默认标准，单发弹药重 1.500t；切重型 → 重型(2.325t)、突防率 10%；切轻型 → 轻型(0.930t)、突防率 30%',
+    okc('E1 建造器详情：VLS 规格三按钮（轻型/标准/重型），默认标准，单发弹药重 1.500t；切重型 → 重型(2.325t)、突防率 50%；切轻型 → 轻型(0.930t)、突防率 60%',
       u.vls.first.n === 3 && u.vls.first.labels.join(',') === '轻型,标准,重型' && u.vls.first.active.join(',') === 'std' && u.vls.first.cur === 'std' && u.vls.first.specVal === '标准' &&
-      u.vls.first.unit === '1.500 t' && u.vls.first.pen === '20%' &&
-      u.vls.heavy.cur === 'heavy' && u.vls.heavy.active.join(',') === 'heavy' && u.vls.heavy.specVal === '重型' && u.vls.heavy.unit === '2.325 t' && u.vls.heavy.pen === '10%' &&
-      u.vls.light.cur === 'light' && u.vls.light.specVal === '轻型' && u.vls.light.unit === '0.930 t' && u.vls.light.pen === '30%', u.vls);
-    okc('E2 防空武器同样三规格且显示拦截成功率：近防炮 标准80%/重型89%/轻型66%（单发 0.004/0.006/0.0028t）；防空炮 74%/84%/60%；防空导弹 76%/86%/62%、突防率 20%/10%/30%',
-      u.ciws.first.n === 3 && u.ciws.first.pk === '80%' && u.ciws.heavy.pk === '89%' && u.ciws.light.pk === '66%' &&
+      u.vls.first.unit === '1.500 t' && u.vls.first.pen === '55%' &&
+      u.vls.heavy.cur === 'heavy' && u.vls.heavy.active.join(',') === 'heavy' && u.vls.heavy.specVal === '重型' && u.vls.heavy.unit === '2.325 t' && u.vls.heavy.pen === '50%' &&
+      u.vls.light.cur === 'light' && u.vls.light.specVal === '轻型' && u.vls.light.unit === '0.930 t' && u.vls.light.pen === '60%', u.vls);
+    okc('E2 防空武器同样三规格且显示单座拦截成功率：近防炮 标准45%/重型56%/轻型34%（单发 0.004/0.006/0.0028t）；防空炮 74%/84%/60%；防空导弹 76%/86%/62%、突防率 55%/50%/60%',
+      u.ciws.first.n === 3 && u.ciws.first.pk === '45%' && u.ciws.heavy.pk === '56%' && u.ciws.light.pk === '34%' &&
       u.ciws.first.unit === '0.004 t' && u.ciws.heavy.unit === '0.006 t' && u.ciws.light.unit === '0.003 t' &&
       u.aa.first.pk === '74%' && u.aa.heavy.pk === '84%' && u.aa.light.pk === '60%' &&
       u.sam.first.pk === '76%' && u.sam.heavy.pk === '86%' && u.sam.light.pk === '62%' &&
-      u.sam.first.pen === '20%' && u.sam.heavy.pen === '10%' && u.sam.light.pen === '30%' &&
+      u.sam.first.pen === '55%' && u.sam.heavy.pen === '50%' && u.sam.light.pen === '60%' &&
       u.sam.first.unit === '0.600 t' && u.sam.heavy.unit === '0.930 t' && u.sam.light.unit === '0.372 t', { ciws: u.ciws.first, aa: u.aa, sam: u.sam });
 
     // 2) 反应堆行
@@ -329,12 +375,12 @@ try {
     const edC1 = { spec: bC.params.spec, pk: txt('ed-pk'), unit: txt('ed-unit'), range: txt('ed-range'), rate: txt('ed-rate') };
     B.closeBlockEditor();
     out.uiEdit = { v0: edV0, v1: edV1, c0: edC0, c1: edC1 };
-    okc('E4 方块编辑器切换规格即时生效：VLS 标准突防20%×1.00 单发1.500t 弹药重12.00t → 切重型后突防10%×1.12 单发2.325t 弹药重18.60t、射程/伤害变大',
-      edV0.btns === 3 && edV0.active.join(',') === 'std' && edV0.specVal === '标准' && edV0.pen === '20%' && edV0.vul === '×1.00' && edV0.unit === '1.500 t' && edV0.ammo === '12.00 t' &&
-      edV1.spec === 'heavy' && edV1.active.join(',') === 'heavy' && edV1.specVal === '重型' && edV1.pen === '10%' && edV1.vul === '×1.12' && edV1.unit === '2.325 t' && edV1.ammo === '18.60 t' &&
+    okc('E4 方块编辑器切换规格即时生效：VLS 标准突防55%×1.00 单发1.500t 弹药重12.00t → 切重型后突防50%×1.12 单发2.325t 弹药重18.60t、射程/伤害变大',
+      edV0.btns === 3 && edV0.active.join(',') === 'std' && edV0.specVal === '标准' && edV0.pen === '55%' && edV0.vul === '×1.00' && edV0.unit === '1.500 t' && edV0.ammo === '12.00 t' &&
+      edV1.spec === 'heavy' && edV1.active.join(',') === 'heavy' && edV1.specVal === '重型' && edV1.pen === '50%' && edV1.vul === '×1.12' && edV1.unit === '2.325 t' && edV1.ammo === '18.60 t' &&
       edV1.rng === '2100 m' && edV1.dmg === '1610', { v0: edV0, v1: edV1 });
-    okc('E5 方块编辑器：近防炮 标准 80% → 切轻型 66%，射速/射程/单发弹药重同步变化（1500→1650 发/分, 0.004→0.0028t）',
-      edC0.pk === '80%' && edC0.unit === '0.004 t' && edC1.spec === 'light' && edC1.pk === '66%' && edC1.unit === '0.003 t' && edC1.rate !== edC0.rate, { c0: edC0, c1: edC1 });
+    okc('E5 方块编辑器：近防炮 标准 45% → 切轻型 34%，射速/射程/单发弹药重同步变化（1500→1650 发/分, 0.004→0.0028t）',
+      edC0.pk === '45%' && edC0.unit === '0.004 t' && edC1.spec === 'light' && edC1.pk === '34%' && edC1.unit === '0.003 t' && edC1.rate !== edC0.rate, { c0: edC0, c1: edC1 });
 
     // 4) 统计面板动力上限行
     B.sd = reactorShip(100, true);
@@ -359,11 +405,11 @@ try {
   const resB = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.3');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
-    const { makeShip } = await import('./js/designs.js?v=0.1.3');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const { launchMissile } = await import('./js/weaponsys.js?v=0.1.3');
+    const THREE = await import('./lib/three.module.js?v=0.1.4');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
+    const { makeShip } = await import('./js/designs.js?v=0.1.4');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const { launchMissile } = await import('./js/weaponsys.js?v=0.1.4');
     const app = window.__app;
     const out = {};
     const origRandom = Math.random;
@@ -409,7 +455,7 @@ try {
       }
       return { inter, fired, evaded, rate: +(inter / fired).toFixed(3), lost, per };
     }
-    const T = 40;
+    const T = 80;
     out.ciws = await batch('ciws', 1, 20, 260, T, 910001, 'std');
     out.aa = await batch('aa', 1, 20, 260, T, 920001, 'std');
     out.mixed = await batch('*', 1, 20, 260, T, 930001, 'std');
@@ -419,16 +465,16 @@ try {
 
     const c = out.ciws, a = out.aa, m = out.mixed, cl = out.ciwsVsLight, ch = out.ciwsVsHeavy, sv = out.salvo;
     out.summary = { ciws: `${c.inter}/${c.fired} (${c.rate})`, aa: `${a.inter}/${a.fired} (${a.rate})`, mixed: `${m.inter}/${m.fired} (${m.rate})`, light: `${cl.inter}/${cl.fired} (${cl.rate})`, heavy: `${ch.inter}/${ch.fired} (${ch.rate})`, salvo: `${sv.inter}/${sv.fired} (${sv.rate})` };
-    okc('C1 实战（单发标准导弹 260m）：单层近防炮拦截率明显低于 100%（约 70%~95%），存在成功突防的样本',
-      c.fired === T && c.rate >= 0.65 && c.rate <= 0.95 && c.inter < c.fired && c.lost > 0, out.summary);
+    okc('C1 实战（单发标准导弹 260m，3 级舰 2 座近防炮联合）：单层近防炮拦截率约 55%~88%（单座标准 45%，2 座联合约 70%），明显低于 100% 且存在成功突防的样本',
+      c.fired === T && c.rate >= 0.55 && c.rate <= 0.88 && c.inter < c.fired && c.lost > 0, out.summary);
     okc('C2 单层防空炮拦截率低于 100% 且在合理区间（约 55%~90%）',
       a.fired === T && a.rate >= 0.55 && a.rate <= 0.92 && a.inter < a.fired, { aa: out.summary.aa, lost: a.lost });
-    okc('C3 多层叠加（近防炮+防空炮）拦截率高于单层近防炮但低于 100%（同一枚来袭弹每层共享一次判定，多座同型不再叠乘到 100%）',
+    okc('C3 多层叠加（2 近防炮+防空炮+防空导弹）拦截率高于单层近防炮（每层独立判定，各层内多座同型叠加）',
       m.fired === T && m.rate >= c.rate && m.rate >= 0.80 && m.rate <= 1.0 && m.inter >= c.inter, { mixed: out.summary.mixed, ciws: out.summary.ciws });
     okc('C4 轻弹更容易突防、重弹更难被拦：近防炮对轻型 VLS 拦截率 < 标准 < 重型（差距明显）',
       cl.fired === T && ch.fired === T && cl.rate < c.rate && c.rate < ch.rate && ch.rate - cl.rate >= 0.08, { light: out.summary.light, std: out.summary.ciws, heavy: out.summary.heavy });
-    okc('C5 4 发齐射：每发导弹独立判定（共 48 发），每次齐射的拦截数在 0~4 之间各不相同（逐发判定而非整批同生共死），且存在突防',
-      sv.fired === 48 && sv.rate >= 0.55 && sv.rate <= 0.95 && sv.inter < sv.fired && sv.per.some(n => n > 0 && n < 4) && new Set(sv.per).size >= 3, { salvo: out.summary.salvo, perRun: sv.per });
+    okc('C5 4 发齐射：每发导弹独立判定（共 48 发），每次齐射的拦截数在 0~4 之间各不相同（逐发判定而非整批同生共死），且存在突防（近防炮弹药有限，齐射下拦截率不会到 100%）',
+      sv.fired === 48 && sv.rate >= 0.30 && sv.rate <= 0.85 && sv.inter < sv.fired && sv.per.some(n => n > 0 && n < 4) && new Set(sv.per).size >= 3, { salvo: out.summary.salvo, perRun: sv.per });
 
     // ---- D. 运行时反应堆：enginePowerAlive / missileBoost / launchMissile speedMul ----
     function reactorBattleShip(output = 100, turbinePower = null, withVls = true) {

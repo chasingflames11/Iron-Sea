@@ -7,7 +7,7 @@
 > 当前版本的旧模式支持默认 STUN/TURN、`/api/ice` 与服务器 WebSocket 中继 `/ws/relay`（打洞失败自动中继，也可强制中继），
 > 因此 `--no-authority` 兼容模式也能公网联机。中继相关实现见 `server.py`（`WSConn` / `Hub.relay_*`）与 `js/main.js` 的 `hostStartRelay` / `guestStartRelay`。
 
-本文基于 v0.1.3 源码逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
+本文基于 v0.1.4 源码逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
 
 1. 多个玩家是怎么被凑到一个房间、并建立直连的；
 2. 所有人的行动（驾驶、瞄准、开火、损管、舰载机……）是怎么同步给其他人的；
@@ -622,7 +622,7 @@ if (contactT <= 0) { contactT = 0.12; g.refreshContacts(); }  // 雷达接触每
 
 ---
 
-## 7. 源码索引（行号为当前 v0.1.3 源码）
+## 7. 源码索引（行号为当前 v0.1.4 源码）
 
 | 主题 | 位置 |
 | --- | --- |
@@ -646,4 +646,4 @@ if (contactT <= 0) { contactT = 0.12; g.refreshContacts(); }  // 雷达接触每
 
 ---
 
-*本文档基于源码静态分析整理（v0.1.3），如代码变更请以实际实现为准。*
+*本文档基于源码静态分析整理（v0.1.4），如代码变更请以实际实现为准。*

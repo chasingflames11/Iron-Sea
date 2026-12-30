@@ -1,6 +1,6 @@
 {
   "name": "iron-sea",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "Iron Sea（钢铁怒海）— 3D voxel naval warfare in the browser",

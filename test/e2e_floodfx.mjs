@@ -37,9 +37,9 @@ await sleep(900);
 const res = await page.evaluate(async () => {
   window.alert = () => {};
   const app = window.__app;
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-  const { Battle } = await import('./js/game.js?v=0.1.3');
-  const { waveHeight } = await import('./js/naval.js?v=0.1.3');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+  const { Battle } = await import('./js/game.js?v=0.1.4');
+  const { waveHeight } = await import('./js/naval.js?v=0.1.4');
 
   // 16×6×6 空心船：3 个独立空气舱（与 e2e_hollow_flood 相同）
   const sd = new ShipData();

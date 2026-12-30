@@ -56,8 +56,8 @@ const visible = (page, sel) => page.evaluate((s) => {
 
 // 两艘轻量测试舰（均不沉）：base 舰 10×5；多 1 门炮 / 多 2 门炮（船坞存档用）
 const buildFn = async (kind) => {
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-  const store = await import('./js/store.js?v=0.1.3');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+  const store = await import('./js/store.js?v=0.1.4');
   const mk = () => {
     const sd = new ShipData();
     const L = 10, W = 5;
@@ -217,7 +217,7 @@ try {
   await installDlHook(G);
   await G.evaluate(() => { const s = document.getElementById('lan-ship-select'); return s; });
   const guestExport = await G.evaluate(async () => {
-    const store = await import('./js/store.js?v=0.1.3');
+    const store = await import('./js/store.js?v=0.1.4');
     return store.exportData(['客机本地船']);
   });
   // 主菜单导出 UI 在客机也测一下（下载 hook）

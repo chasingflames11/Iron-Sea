@@ -37,8 +37,8 @@ async function newPage(browser, tag) {
 // 轻量测试舰（10×5：2 门 127mm 舰炮 + 1 座近防炮）；给出 saveName 时另存一艘多 1 门舰炮的船坞存档战舰
 async function setTestShip(page, saveName) {
   return page.evaluate(async (saveName) => {
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const store = await import('./js/store.js?v=0.1.3');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const store = await import('./js/store.js?v=0.1.4');
     const gunAmmo = s => s.blocks.filter(x => x.type === 'gun').reduce((n, x) => n + (x.ammo.gun || 0), 0);
     const build = () => {
       const sd = new ShipData();

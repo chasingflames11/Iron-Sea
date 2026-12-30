@@ -3,11 +3,11 @@
 // 主机跑完整物理/武器/毁伤/舰载机模拟（其余玩家的战舰由主机按各自客机发来的输入驱动），
 // 客机不发物理，只发输入/指令 + 接收快照并做关键帧插值渲染，保证本端动画流畅。
 import * as THREE from '../lib/three.module.js';
-import { clamp, angDiff } from './naval.js?v=0.1.3';
-import { launchMissile } from './weaponsys.js?v=0.1.3';
-import { updateAutoFire } from './autofire.js?v=0.1.3';
-import { Fighter } from './air.js?v=0.1.3';
-import { teamName } from './teams.js?v=0.1.3';
+import { clamp, angDiff } from './naval.js?v=0.1.4';
+import { launchMissile } from './weaponsys.js?v=0.1.4';
+import { updateAutoFire } from './autofire.js?v=0.1.4';
+import { Fighter } from './air.js?v=0.1.4';
+import { teamName } from './teams.js?v=0.1.4';
 
 // 公共 STUN 兜底列表（正常应从服务器 /api/ice 获取，含 --turn 额外下发的 TURN）
 export const DEFAULT_ICE_SERVERS = [

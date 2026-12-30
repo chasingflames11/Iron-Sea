@@ -1,10 +1,10 @@
 // 船坞：方块搭建、实时性能预测、模板/模板参数、保存
 import * as THREE from '../lib/three.module.js';
-import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.3';
-import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST, buildOccState } from './shipdata.js?v=0.1.3';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.3';
-import { createOcean, createSky } from './naval.js?v=0.1.3';
-import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.3';
+import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.4';
+import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST, buildOccState } from './shipdata.js?v=0.1.4';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.4';
+import { createOcean, createSky } from './naval.js?v=0.1.4';
+import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.4';
 
 const $ = id => document.getElementById(id);
 const hex = c => '#' + c.toString(16).padStart(6, '0');
@@ -23,10 +23,11 @@ function specInfoHtml(type, P, idPrefix) {
   const sp = specOf(type, P) || {};
   const pct = v => Math.round(v * 100) + '%';
   let h = '';
-  if (sp.pk != null) h += `<div class="pd-row"><span>拦截成功率（对标准来袭弹）</span><b id="${idPrefix}-pk">${pct(interceptChance(type, P, 1))}</b></div>`;
+  if (sp.pk != null) h += `<div class="pd-row"><span>单座拦截成功率（对标准来袭弹）</span><b id="${idPrefix}-pk">${pct(interceptChance(type, P, 1))}</b></div>`;
+  if (type === 'ciws' || type === 'aa' || type === 'sam') h += `<div class="pd-tip">同舰多座同类防空武器一起工作（存活、有弹、未关自动且在射程内）时拦截率叠加：综合成功率 = 1-∏(1-单座率)，上限 97%。</div>`;
   if (type === 'vls' || type === 'sam') {
     const vuln = sp.vuln ?? 1;
-    h += `<div class="pd-row"><span>突防率（对标准近防炮）</span><b id="${idPrefix}-pen">${pct(1 - interceptChance('ciws', { spec: 'std' }, vuln))}</b></div>`;
+    h += `<div class="pd-row"><span>突防率（对单座标准近防炮）</span><b id="${idPrefix}-pen">${pct(1 - interceptChance('ciws', { spec: 'std' }, vuln))}</b></div>`;
     h += `<div class="pd-row"><span>被拦截系数</span><b id="${idPrefix}-vuln">×${vuln.toFixed(2)}</b></div>`;
   }
   return h;

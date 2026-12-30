@@ -5,7 +5,7 @@ import puppeteer from 'puppeteer-core';
 import fs from 'fs';
 const CHROME = process.env.CHROME_PATH || 'C:/Users/王钿/AppData/Local/Google/Chrome/Application/chrome.exe';
 const BASE = process.env.BASE || 'http://127.0.0.1:8799';
-const VER = process.env.VER || '0.1.3';
+const VER = process.env.VER || '0.1.4';
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', protocolTimeout: 300000,
   args: ['--window-size=1280,760', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'] });
 const page = await browser.newPage();

@@ -81,8 +81,8 @@ async function selectSave(page, name) {
 }
 // 生成测试船：小船（浮力充足）与 5376 方块大船（56×16×6 实心木质，序列化后约 390KB，远超单条 WebRTC 消息 256KB 上限）
 const BUILD_SHIPS = async () => {
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-  const store = await import('./js/store.js?v=0.1.3');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+  const store = await import('./js/store.js?v=0.1.4');
   const mkSmall = () => {
     const sd = new ShipData();
     const L = 10, W = 5;
@@ -133,7 +133,7 @@ try {
   // ===== A. NetChannel 分片单元测试 =====
   console.log('--- A. NetChannel 大消息分片 / 重组 ---');
   const unit = await H.evaluate(async () => {
-    const { createOfferPeer, acceptOfferPeer } = await import('./js/net.js?v=0.1.3');
+    const { createOfferPeer, acceptOfferPeer } = await import('./js/net.js?v=0.1.4');
     const a = await createOfferPeer();
     const b = await acceptOfferPeer(a.offerSdp);
     await a.pc.setRemoteDescription({ type: 'answer', sdp: b.answerSdp });

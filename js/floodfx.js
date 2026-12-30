@@ -1,7 +1,7 @@
 // 进水视觉特效：破口射流、水线翻涌泡沫、舱内沸水、沉没瀑布/气泡与进水音效电平
 // 所有粒子均为程序化贴图 + 对象池，不依赖外部素材；由 Battle.updateVisual 每帧驱动。
 import * as THREE from '../lib/three.module.js';
-import { waveHeight, clamp, SEA_FX, addSeaFade, addWaveFollow } from './naval.js?v=0.1.3';
+import { waveHeight, clamp, SEA_FX, addSeaFade, addWaveFollow } from './naval.js?v=0.1.4';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[(Math.random() * arr.length) | 0];

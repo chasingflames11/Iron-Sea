@@ -43,7 +43,7 @@ async function newPage(browser, tag, url) {
 // 轻量测试舰（10×5：2 门 127mm 舰炮 + 1 座近防炮）
 async function setTestShip(page) {
   return page.evaluate(async () => {
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
     const sd = new ShipData();
     const L = 10, W = 5;
     for (let x = 0; x < L; x++) for (let z = 0; z < W; z++) {
@@ -128,8 +128,8 @@ try {
   // ===== A + B：页面内单元（服务器接口 / 地址工具 / 自适应插值 / 拥塞保护 / RelayChannel 中继通道）=====
   console.log('--- A. 服务器能力 / 地址工具 / 流畅性参数 ---');
   const unit = await H.evaluate(async () => {
-    const { RelayChannel, interpTargetDelay, NetHost, DEFAULT_ICE_SERVERS } = await import('./js/net.js?v=0.1.3');
-    const { Signal } = await import('./js/signal.js?v=0.1.3');
+    const { RelayChannel, interpTargetDelay, NetHost, DEFAULT_ICE_SERVERS } = await import('./js/net.js?v=0.1.4');
+    const { Signal } = await import('./js/signal.js?v=0.1.4');
     const out = {};
     const app = window.__app;
     // lanNormServer：http 无端口补 8765；https 不补端口；无协议头补 http://

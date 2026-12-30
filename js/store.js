@@ -1,5 +1,5 @@
 // 本地存档（localStorage）
-import { ShipData, fullStats } from './shipdata.js?v=0.1.3';
+import { ShipData, fullStats } from './shipdata.js?v=0.1.4';
 
 const K_SAVES = 'ironsea.saves.v1';
 const K_CURRENT = 'ironsea.current.v1';

@@ -1,7 +1,7 @@
 // 弹药系统：炮弹、鱼雷、导弹、火箭弹、深水炸弹、拦截弹
 import * as THREE from '../lib/three.module.js';
-import { damageOf, blastOf, blastFalloff, ammoWeight, rangeOf, TORPEDO_SPEED, TORPEDO_AIR_SPEED, ROCKET_SPEED, gunMuzzleSpeed, specOf, interceptChance } from './data.js?v=0.1.3';
-import { waveHeight, clamp } from './naval.js?v=0.1.3';
+import { damageOf, blastOf, blastFalloff, ammoWeight, rangeOf, TORPEDO_SPEED, TORPEDO_AIR_SPEED, ROCKET_SPEED, gunMuzzleSpeed, specOf, interceptChance, combinedInterceptChance } from './data.js?v=0.1.4';
+import { waveHeight, clamp } from './naval.js?v=0.1.4';
 
 
 const G = 18;
@@ -378,7 +378,6 @@ export class Weapons {
 
   // 鱼雷水中泡沫尾迹：贴着波浪的带状网格（每枚鱼雷独立顶点），比零散气泡更醒目
   _ensureWake(w) {
-    if (this.game && this.game.headless) return; // 服务器权威不需要渲染尾迹（也避免在 Node 中使用 canvas 贴图）
     if (w.wake) return;
     if (!wakeMat) {
       wakeMat = new THREE.MeshBasicMaterial({ map: makeWakeTexture(), transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 1, color: 0xffffff });
@@ -655,16 +654,53 @@ export class Weapons {
     return false;
   }
 
+  // 该炮位此刻能否参与对这枚来袭弹的拦截（仅统计存活、有弹、未关闭自动、且目标在其射程内的同型炮位）
+  _mountCanEngage(ship, b, pos, defType) {
+    if (!pos) return true;
+    const dx = pos.x - ship.x, dz = pos.z - ship.z;
+    const d2 = dx * dx + dz * dz;
+    let range;
+    if (defType === 'ciws') range = (b.params?.radar ?? 42) + 4 + Math.max(0, (ship.L || 0) * 0.5);
+    else if (defType === 'aa') range = rangeOf('aa', b.params);
+    else if (defType === 'sam') range = rangeOf('sam', b.params);
+    else return true;
+    return d2 <= range * range;
+  }
+
+  // 计算本舰参与本次拦截的同类型炮位参数列表（用于联合拦截率）；找不到舰船/方块时退回发射源单座
+  _interceptMountParams(w, target, defType) {
+    const ship = w.owner;
+    const out = [];
+    if (ship && Array.isArray(ship.blocks)) {
+      const net = !!(this.game && this.game.netMode);
+      const pos = target && target.pos;
+      for (const b of ship.blocks) {
+        if (!b || b.type !== defType || !b.alive) continue;
+        const isSrc = w.srcId != null && b.id === w.srcId;
+        if (!isSrc) {
+          if (!(b.ammo > 0)) continue;
+          if (!net && b.autoOn === false) continue; // 单机里关掉自动的炮位不参与联合拦截（联机防御系统始终自动）
+          if (!this._mountCanEngage(ship, b, pos, defType)) continue;
+        }
+        out.push(b.params || null);
+      }
+    }
+    if (!out.length) out.push(w.srcParams || null);
+    return out;
+  }
+
   // 单次拦截判定：同一艘船的同类型防御武器（ciws / aa / sam）对同一枚来袭弹药共享一次“是否拦截成功”的掷骰，
-  // 成功率 = 该武器规格的 pk × 来袭弹被拦截系数 vuln；失败 = 来袭弹成功突防该层防御（该船同类型武器不再重掷，多座只提升射速/覆盖而非把概率乘到 100%）。
-  // 不同舰艇、不同类型防御各自独立判定；无 owner/srcId 的弹药（如测试直接生成的拦截弹）各自独立判定。
+  // 成功率由本舰所有正在工作的同类型炮位联合决定：1 - Π(1 - pk_i)（pk_i = 该炮位规格的 pk × 来袭弹被拦截系数 vuln）。
+  // 单座近防炮对导弹只有 45%（标准弹）左右；多门近防炮/防空导弹/防空炮一起工作时拦截率会明显提高，上限 97%。
+  // 失败 = 来袭弹成功突防该层防御（该船同类型武器不再重掷）；不同舰艇、不同类型防御各自独立判定。
   tryIntercept(w, target, defType) {
     const shipKey = (w.owner && w.owner.id != null) ? ('s' + w.owner.id) : (w.srcId != null ? ('b' + w.srcId) : ('p' + w.id));
     const key = defType + ':' + shipKey;
     let m = target._interceptRolls;
     if (!m) m = target._interceptRolls = new Map();
     if (m.has(key)) return m.get(key);
-    const pk = interceptChance(defType, w.srcParams || null, target.vuln ?? 1);
+    const mounts = this._interceptMountParams(w, target, defType);
+    const pk = combinedInterceptChance(defType, mounts, target.vuln ?? 1);
     const ok = Math.random() < pk;
     m.set(key, ok);
     if (!ok && this.game && this.game.stats) this.game.stats.evaded = (this.game.stats.evaded || 0) + 1;

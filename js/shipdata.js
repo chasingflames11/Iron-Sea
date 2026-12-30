@@ -1,5 +1,5 @@
 // 船只数据：方块列表 -> 网格、吃水、浮力、重心、推进等
-import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.3';
+import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.4';
 
 export function k(x, y, z) { return x + ',' + y + ',' + z; }
 
@@ -449,21 +449,26 @@ export function buildOccState(st, blocks) {
   // 这些格子单独登记在 occ.recess 中，由 Warship._occSync 在船体进水/受创/下沉、水面盖过槽底后解除遮挡
   // （否则船被炸断/沉没后，原来挖的洞会一直“干”着、不被海水淹没）。
   const recess = [];
+  const ckey = (ix, iy, iz) => (ix + st.minX) + ',' + (iy + st.minY) + ',' + (iz + st.minZ);
   for (let iz = 0; iz < Lz; iz++) for (let ix = 0; ix < Lx; ix++) {
     const kk = iz * Lx + ix;
     if (!foot[kk]) continue;
     if (bnd[kk]) continue; // 只有轮廓内部列才可能有凹槽/竖井
     const lim = Math.min(Ly, deckRel);
+    // 槽底顶面的“设计坐标 y”：top[kk] 是网格列索引（相对 minY），比较水位必须换算回设计坐标，
+    // 否则龙骨在 y<0 的船（minY<0）解除判定会整体偏移 -minY 米，进水很久了仍被当成干槽 → 透视
+    const floorY = top[kk] + st.minY;
     if (top[kk] < lim && top[kk] > 0) {
       // 槽底方块格的顶面正好在水线高度时，海面片元会与方块顶面共面闪烁 → 连槽底下的那块实心格一起遮住
       rows[((top[kk] - 1) * Lz + iz) * Lx + ix] = 255;
-      recess.push({ ix, iz, iy: top[kk] - 1, gx: ix + st.minX + 0.5, gz: iz + st.minZ + 0.5, floor: top[kk] });
+      const iy = top[kk] - 1;
+      recess.push({ ix, iz, iy, gx: ix + st.minX + 0.5, gz: iz + st.minZ + 0.5, floor: floorY, key: ckey(ix, iy, iz) });
     }
     for (let iy = top[kk]; iy < lim; iy++) {
       const k3 = (iy * Lz + iz) * Lx + ix;
       if (!solid[k3]) {
         rows[k3] = 255;
-        recess.push({ ix, iz, iy, gx: ix + st.minX + 0.5, gz: iz + st.minZ + 0.5, floor: top[kk] });
+        recess.push({ ix, iz, iy, gx: ix + st.minX + 0.5, gz: iz + st.minZ + 0.5, floor: floorY, key: ckey(ix, iy, iz) });
       }
     }
   }
@@ -475,10 +480,15 @@ export function buildOccState(st, blocks) {
   }
   let any = false;
   for (let i = 0; i < rows.length; i++) if (rows[i]) { any = true; break; }
+  // 每列当前最高的实心格索引（-1 = 空列）：凹槽/竖井/敞口判定用，随方块被毁/修复由 Warship 维护。
+  // 干空气舱格只有在“头顶还有存活方块”时才遮挡海面——被炸开的敞口格不遮挡，海面直接灌进去，
+  // 否则船体倾斜/下沉时从洞口会看到海面缺一块、露出舱内（透视）。
+  const topCell = new Int16Array(Lx * Lz);
+  for (let k = 0; k < Lx * Lz; k++) topCell[k] = top[k] - 1;
   return {
     Lx, Ly, Lz, minX: st.minX, minY: st.minY, minZ: st.minZ,
     ox: st.com.x - st.minX, oy: st.com.y - st.minY, oz: st.com.z - st.minZ,
-    rows, dirty: true, sig: '', any, slotX: -1, slotY: -1, slotW: 0, recess,
+    rows, dirty: true, sig: '', any, slotX: -1, slotY: -1, slotW: 0, recess, top: topCell, topDirty: false,
     rx: Math.max(st.com.x - st.minX, st.maxX - st.com.x) + 1.5,
     rz: Math.max(st.com.z - st.minZ, st.maxZ - st.com.z) + 1.5,
   };

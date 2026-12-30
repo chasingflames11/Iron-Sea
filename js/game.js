@@ -1,18 +1,19 @@
 // 战斗场景：生成舰船、驾驶、武器操控（第一人称）、HUD（仪表盘/雷达图/舰体情况图）
 import * as THREE from '../lib/three.module.js';
-import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.3';
-import { createOcean, createSky, Effects, waveHeight, clamp, angDiff, SEA_FX } from './naval.js?v=0.1.3';
-import { FloodFX } from './floodfx.js?v=0.1.3';
-import { Warship } from './ship.js?v=0.1.3';
-import { Weapons } from './weapons.js?v=0.1.3';
-import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.3';
-import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.3';
-import { updateAutoFire } from './autofire.js?v=0.1.3';
-import { drawTopView } from './builder.js?v=0.1.3';
-import { IslandField } from './islands.js?v=0.1.3';
-import { AirSystem } from './air.js?v=0.1.3';
-import { NetHost, NetGuest } from './net.js?v=0.1.3';
-import { teamName, teamColor } from './teams.js?v=0.1.3';
+import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.4';
+import { createOcean, createSky, Effects, waveHeight, clamp, angDiff, SEA_FX } from './naval.js?v=0.1.4';
+import { FloodFX } from './floodfx.js?v=0.1.4';
+import { DiagTracer } from './diag.js?v=0.1.4';
+import { Warship } from './ship.js?v=0.1.4';
+import { Weapons } from './weapons.js?v=0.1.4';
+import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.4';
+import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.4';
+import { updateAutoFire } from './autofire.js?v=0.1.4';
+import { drawTopView } from './builder.js?v=0.1.4';
+import { IslandField } from './islands.js?v=0.1.4';
+import { AirSystem } from './air.js?v=0.1.4';
+import { NetHost, NetGuest } from './net.js?v=0.1.4';
+import { teamName, teamColor } from './teams.js?v=0.1.4';
 
 const $ = id => document.getElementById(id);
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -85,6 +86,7 @@ export class Battle {
       this.effects = config.effects || makeNoop();
       this.sfx = config.sfx || makeNoop();
       this.floodFX = null; // 服务器权威无渲染模式不创建进水视觉特效（依赖 canvas 贴图）
+      this.diag = null; // 服务器权威无渲染模式不创建诊断追踪器（依赖 renderer/canvas/DOM）
     } else {
       this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
       this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -99,6 +101,7 @@ export class Battle {
       this.ocean = createOcean(this.scene);
       this.effects = new Effects(this.scene);
       this.floodFX = new FloodFX(this.scene);
+      this.diag = new DiagTracer(this); // 实战诊断追踪器：自动扫描海面遮挡破洞 + F4 手动抓拍（见 js/diag.js）
       this.sfx = app.sfx;
     }
     // 带山脉的岛屿地形：遮挡视线、雷达、炮弹与导弹
@@ -142,7 +145,7 @@ export class Battle {
     else if (this.netMode === 'guest' && config.net?.session) this.netGuest = new NetGuest(this, config.net.session, this.selfIndex);
     if (this.netMode) {
       const hv = $('hud-version');
-      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.3 · 联机主机' : (config.net?.serverAuth ? 'v0.1.3 · 服务器权威' : 'v0.1.3 · 联机客机');
+      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.4 · 联机主机' : (config.net?.serverAuth ? 'v0.1.4 · 服务器权威' : 'v0.1.4 · 联机客机');
     }
   }
 
@@ -295,6 +298,7 @@ export class Battle {
   bindInput() {
     this._onKeyDown = (e) => {
       if (!this.active) return;
+      if (e.code === 'F4') { e.preventDefault(); if (!e.repeat && this.diag) this.diag.manual(); return; }
       if (e.code === 'Escape') {
         if (this.fp) { this.exitFP(); e.preventDefault(); }
         else if (this.netMode) { this.togglePause(true); e.preventDefault(); }
@@ -470,6 +474,7 @@ export class Battle {
     } else {
       this.toast(`战斗开始！敌方 ${this.ships.filter(s => s.team !== 0).length} 艘，友军 ${this.ships.filter(s => s.team === 0).length - 1} 艘 · 开局已标注各舰方位`, '', 3600);
     }
+    if (this.diag) this.diag.announce();
   }
   dispose(opts) {
     const keepSession = !!(opts && opts.keepSession); // 联机房间结算/连打下一局：保留数据通道
@@ -495,6 +500,7 @@ export class Battle {
     if (this.air) this.air.dispose();
     if (this.islands) this.islands.dispose();
     if (this.floodFX) { this.floodFX.dispose(); this.floodFX = null; }
+    if (this.diag) { this.diag.dispose(); this.diag = null; }
     if (this.sfx && this.sfx.setFlood) this.sfx.setFlood(0);
     if (this.dom && this.dom.startLabels && this.dom.startLabels.parentNode) this.dom.startLabels.parentNode.removeChild(this.dom.startLabels);
     for (const s of this.ships) s.dispose();
@@ -540,6 +546,7 @@ export class Battle {
       this.ocean.update(this.camera.position, this.time, this.ships);
       this.sky.position.copy(this.camera.position);
       this.renderer.render(this.scene, this.camera);
+      if (this.diag) this.diag.tick(now);
       this.updateHUD(dt);
       requestAnimationFrame(this.loop);
       return;
@@ -557,6 +564,7 @@ export class Battle {
     this.ocean.update(this.camera.position, this.time, this.ships);
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
+    if (this.diag) this.diag.tick(now);
     this.updateHUD(dt);
     requestAnimationFrame(this.loop);
   };

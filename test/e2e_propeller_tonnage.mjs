@@ -43,9 +43,9 @@ async function openLan(page) {
 }
 async function pickTemplateTier(page, tier) {
   return page.evaluate(async (t) => {
-    const { makeTemplate } = await import('./js/designs.js?v=0.1.3');
-    const { fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const store = await import('./js/store.js?v=0.1.3');
+    const { makeTemplate } = await import('./js/designs.js?v=0.1.4');
+    const { fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const store = await import('./js/store.js?v=0.1.4');
     const sd = makeTemplate(t);
     window.__app.shipData = sd;
     try { store.setCurrent(sd); } catch (e) { }
@@ -105,9 +105,9 @@ try {
   const partA = await H.evaluate(async () => {
     const checks = [];
     const ok = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const { ShipData, fullStats, computeStats, propWeights, propUnderwater } = await import('./js/shipdata.js?v=0.1.3');
-    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.3');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
+    const { ShipData, fullStats, computeStats, propWeights, propUnderwater } = await import('./js/shipdata.js?v=0.1.4');
+    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.4');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
     const app = window.__app;
     const out = {};
 

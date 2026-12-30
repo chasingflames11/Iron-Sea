@@ -1,8 +1,8 @@
 // AI 舰长：感知（受雷达范围限制）、机动、炮击、鱼雷、导弹、损管
 import * as THREE from '../lib/three.module.js';
-import { rangeOf, damageOf, TT, TORPEDO_SPEED, ROCKET_SPEED } from './data.js?v=0.1.3';
-import { clamp, angDiff, waveHeight } from './naval.js?v=0.1.3';
-import { aimRotaryAt, launchMissile, muzzleSpeedOf, predictAimPoint, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.3';
+import { rangeOf, damageOf, TT, TORPEDO_SPEED, ROCKET_SPEED } from './data.js?v=0.1.4';
+import { clamp, angDiff, waveHeight } from './naval.js?v=0.1.4';
+import { aimRotaryAt, launchMissile, muzzleSpeedOf, predictAimPoint, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.4';
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 // 所有 AI 战舰统一火控水平：不再随舰船等级提升（战列舰不会因为等级高而打得更准）

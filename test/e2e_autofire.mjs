@@ -233,7 +233,7 @@ const G0 = await page.evaluate(async () => {
 });
 const R = G0.rects; const ov = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
 ok('G HUD 不重叠：提示栏/顶部目标条、武器栏/仪表盘/雷达/舰体图', !ov(R.keys, R.top) && !ov(R.bar, R.dash) && !ov(R.bar, R.radar) && !ov(R.diag, R.radar) && !ov(R.dash, R.diag), JSON.stringify(R));
-ok('G 提示栏与版本号已更新', /自动射击/.test(G0.hint) && /v0\.1\.3/.test(G0.ver), JSON.stringify({ hint: G0.hint, ver: G0.ver }));
+ok('G 提示栏与版本号已更新', /自动射击/.test(G0.hint) && /v0\.1\.4/.test(G0.ver), JSON.stringify({ hint: G0.hint, ver: G0.ver }));
 await page.mouse.move(G0.x, G0.y); await sleep(120);
 await page.mouse.click(G0.x, G0.y); await sleep(260);
 const G1 = await page.evaluate(() => {

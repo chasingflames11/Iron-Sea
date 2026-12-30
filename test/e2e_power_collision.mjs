@@ -43,9 +43,9 @@ try {
   const resA = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const { ShipData, fullStats, computeStats, powerThrustCap, PROP_AUX_THRUST, PROP_THRUST_PER_MW } = await import('./js/shipdata.js?v=0.1.3');
-    const { makeTemplate, autoDesignShip } = await import('./js/designs.js?v=0.1.3');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
+    const { ShipData, fullStats, computeStats, powerThrustCap, PROP_AUX_THRUST, PROP_THRUST_PER_MW } = await import('./js/shipdata.js?v=0.1.4');
+    const { makeTemplate, autoDesignShip } = await import('./js/designs.js?v=0.1.4');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
     const app = window.__app;
     const out = {};
 
@@ -150,10 +150,10 @@ try {
   const resB = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.3');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
-    const { makeTemplate } = await import('./js/designs.js?v=0.1.3');
+    const THREE = await import('./lib/three.module.js?v=0.1.4');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
+    const { makeTemplate } = await import('./js/designs.js?v=0.1.4');
     const app = window.__app;
     const out = {};
 
@@ -281,10 +281,10 @@ try {
   const resC = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.3');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
-    const { makeShip } = await import('./js/designs.js?v=0.1.3');
+    const THREE = await import('./lib/three.module.js?v=0.1.4');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
+    const { makeShip } = await import('./js/designs.js?v=0.1.4');
     const app = window.__app;
     const out = {};
 
@@ -435,10 +435,10 @@ try {
   const resD = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.3');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
-    const { Battle } = await import('./js/game.js?v=0.1.3');
-    const { makeShip, makeTemplate } = await import('./js/designs.js?v=0.1.3');
+    const THREE = await import('./lib/three.module.js?v=0.1.4');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.4');
+    const { Battle } = await import('./js/game.js?v=0.1.4');
+    const { makeShip, makeTemplate } = await import('./js/designs.js?v=0.1.4');
     const app = window.__app;
     const out = {};
 

@@ -1,6 +1,6 @@
 // 方块 3D 模型构建（局部原点=方块中心；x=长度 前为+，y=高，z=宽）
 import * as THREE from '../lib/three.module.js';
-import { TT, blockSize } from './data.js?v=0.1.3';
+import { TT, blockSize } from './data.js?v=0.1.4';
 
 function mat(color, opts = {}) {
   // rough/metal 是本项目的简写参数，不能原样传给 THREE（它认的是 roughness/metalness）

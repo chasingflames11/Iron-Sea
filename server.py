@@ -681,14 +681,14 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:
             pass
 
-    def _body(self):
+    def _body(self, limit=2 * 1024 * 1024):
         try:
             n = int(self.headers.get('Content-Length') or 0)
         except Exception:
             n = 0
         if n <= 0:
             return {}
-        raw = self.rfile.read(min(n, 2 * 1024 * 1024))
+        raw = self.rfile.read(min(n, limit))
         try:
             return json.loads(raw.decode('utf-8'))
         except Exception:
@@ -782,12 +782,60 @@ class Handler(SimpleHTTPRequestHandler):
             sys.stderr.write('API-ERR %s\n' % e)
             return self._json({'ok': False, 'error': str(e)}, 500)
 
+    # ---------- 实战诊断追踪器（js/diag.js）：POST /api/diag ----------
+    # 客户端把“海面遮挡破洞 / 手动 F4 抓拍 / 遮挡漂移”的诊断包（含截图 dataURL）POST 上来，
+    # 服务器把它存成 diag/diag_<时间>_<类型>.json，截图另存同名 .jpg，方便实战复现后离线分析。
+    def _save_diag(self, body):
+        if not isinstance(body, dict):
+            return self._json({'ok': False, 'error': 'bad diag body'}, 400)
+        try:
+            d = os.path.join(ROOT, 'diag')
+            os.makedirs(d, exist_ok=True)
+            kind = ''.join(ch for ch in str(body.get('kind') or 'evt') if ch.isalnum() or ch in '-_')[:28] or 'evt'
+            ts = time.strftime('%Y%m%d_%H%M%S', time.localtime())
+            ms = int((time.time() % 1) * 1000)
+            name = 'diag_%s_%03d_%s' % (ts, ms, kind)
+            i = 1
+            while os.path.exists(os.path.join(d, name + '.json')):
+                name = 'diag_%s_%03d_%s_%d' % (ts, ms, kind, i); i += 1
+            shot = body.pop('shot', None)
+            body['savedAt'] = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())
+            with open(os.path.join(d, name + '.json'), 'w', encoding='utf-8') as f:
+                json.dump(body, f, ensure_ascii=False, separators=(',', ':'))
+            if isinstance(shot, str) and shot.startswith('data:image/') and ',' in shot:
+                try:
+                    raw = base64.b64decode(shot.split(',', 1)[1])
+                    if len(raw) > 64:  # 太短的通常是空白帧，不落盘
+                        with open(os.path.join(d, name + '.jpg'), 'wb') as f:
+                            f.write(raw)
+                except Exception as e:
+                    sys.stderr.write('[diag] shot decode fail: %s\n' % e)
+            # 只保留最近 400 个文件，避免无限增长
+            try:
+                files = sorted(x for x in os.listdir(d) if x.startswith('diag_'))
+                for x in files[:-400]:
+                    try:
+                        os.remove(os.path.join(d, x))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            hits = body.get('hits') or []
+            sys.stdout.write('[diag] saved %s.json (%d hits%s)\n' % (name, len(hits), ', %s' % kind if kind != 'manual' else ''))
+            sys.stdout.flush()
+            return self._json({'ok': True, 'name': name})
+        except Exception as e:
+            sys.stderr.write('DIAG-ERR %s\n' % e)
+            return self._json({'ok': False, 'error': str(e)}, 500)
+
     # ---------- POST ----------
     def do_POST(self):
         u = urlparse(self.path)
         p = u.path
-        body = self._body()
+        body = self._body(10 * 1024 * 1024 if p == '/api/diag' else 2 * 1024 * 1024)
         try:
+            if p == '/api/diag':
+                return self._save_diag(body)
             if p == '/api/rooms':
                 return self._json(HUB.create_room(str(body.get('cid') or ''), str(body.get('name') or '').strip()))
             parts = [x for x in p.split('/') if x]

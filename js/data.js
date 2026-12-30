@@ -34,9 +34,10 @@ export const SPEC_TABLE = {
     heavy: { ammoMul: 1.50, dmgMul: 1.20, blastMul: 1.10, speedMul: 0.95, rateMul: 0.90, rangeMul: 1.06, pk: 0.84 },
   },
   ciws: {
-    light: { ammoMul: 0.70, dmgMul: 0.85, speedMul: 1.05, rateMul: 1.10, pk: 0.66 },
-    std:   { ammoMul: 1.00, dmgMul: 1.00, speedMul: 1.00, rateMul: 1.00, pk: 0.80 },
-    heavy: { ammoMul: 1.50, dmgMul: 1.18, speedMul: 0.96, rateMul: 0.92, pk: 0.89 },
+    // 单座近防炮对来袭导弹的拦截率已下调（标准 45%，原 80%），要靠多座同型/多层防空一起工作才堆得起来
+    light: { ammoMul: 0.70, dmgMul: 0.85, speedMul: 1.05, rateMul: 1.10, pk: 0.34 },
+    std:   { ammoMul: 1.00, dmgMul: 1.00, speedMul: 1.00, rateMul: 1.00, pk: 0.45 },
+    heavy: { ammoMul: 1.50, dmgMul: 1.18, speedMul: 0.96, rateMul: 0.92, pk: 0.56 },
   },
 };
 export function hasSpec(type) { return !!SPEC_TABLE[type]; }
@@ -50,11 +51,26 @@ export function specLabel(type, P) {
   if (!tb) return '';
   return SPEC_LABELS[P && tb[P.spec] ? P.spec : 'std'];
 }
-// 实际拦截成功率 = 该防空武器规格的 pk × 来袭弹的被拦截系数 vuln（限制在 2%~97%）
+// 单座实际拦截成功率 = 该防空武器规格的 pk × 来袭弹的被拦截系数 vuln（限制在 2%~97%）
 export function interceptChance(type, P, incomingVuln = 1) {
   const sp = specOf(type, P);
   if (!sp || sp.pk == null) return 0;
   return Math.max(0.02, Math.min(0.97, sp.pk * (incomingVuln || 1)));
+}
+// 多座同类型防空系统联合拦截：各座都是一次独立的拦截机会，
+// 综合成功率 = 1 - Π(1 - pk_i)（多门近防炮 / 防空导弹 / 防空炮一起工作会明显增强，整体限制在 2%~97%）
+export function combinedInterceptChance(type, paramsList, incomingVuln = 1) {
+  if (!paramsList || !paramsList.length) return 0;
+  let miss = 1, any = false;
+  for (const P of paramsList) {
+    const sp = specOf(type, P);
+    if (!sp || sp.pk == null) continue;
+    any = true;
+    const p = Math.max(0.02, Math.min(0.97, sp.pk * (incomingVuln || 1)));
+    miss *= (1 - p);
+  }
+  if (!any) return 0;
+  return Math.max(0.02, Math.min(0.97, 1 - miss));
 }
 
 // 反应堆：100% 输出时的推进功率（MW），输出 % 线性缩放（60%→96MW，100%→160MW，160%→256MW）
@@ -92,19 +108,19 @@ export const TT = {
     params: [{ key: 'tubes', label: '管数', min: 1, max: 4, def: 2, weight: 2.2, unit: '管' }] },
   gun: { name: '舰炮', cat: 'weapon', color: 0x4a5a4a, density: 1.6, strength: 110, size: [2, 2, 2], rotary: true, desc: '炮塔可360°旋转，沿鼠标瞄准',
     params: [{ key: 'caliber', label: '口径 mm', min: 76, max: 406, step: 1, def: 127, weight: 0, unit: 'mm' }] },
-  ciws: { name: '近防炮', cat: 'weapon', color: 0x476a8c, density: 1.4, strength: 80, size: [1, 2, 2], desc: '自动开机拦截近距来袭弹药，弹药极少。可选轻型/标准/重型三种弹药规格：轻型弹轻、射速高但单座拦截成功率较低；重型弹重、射速略低但拦截成功率与伤害更高（拦截并非必中，未拦下的来袭弹会突防命中）', fixed: true,
+  ciws: { name: '近防炮', cat: 'weapon', color: 0x476a8c, density: 1.4, strength: 80, size: [1, 2, 2], desc: '自动开机拦截近距来袭弹药，弹药极少。单座对导弹拦截率有限（标准约 45%），多座近防炮一起工作会叠加提高拦截率（1-∏(1-pk)）；可选轻型/标准/重型三种弹药规格：轻型弹轻、射速高但单座拦截成功率较低；重型弹重、射速略低但拦截成功率与伤害更高（拦截并非必中，未拦下的来袭弹会突防命中）', fixed: true,
     params: [specParam('弹药规格'), { key: 'radar', label: '拦截锁定半径', min: 20, max: 80, def: 42, weight: 0, unit: 'm' }] },
   vls: { name: '导弹垂发井阵', cat: 'weapon', color: 0x5a4a6a, density: 1.2, strength: 75, size: [2, 1, 2], desc: '垂直发射，可攻击雷达上任意目标。可选轻型/标准/重型三种导弹规格：轻型弹轻、飞得快且更难被拦截（突防率高）但战斗部小；重型弹重、战斗部大但更慢且更容易被拦截，弹药重量随规格变化',
     params: [specParam('导弹规格'), { key: 'cells', label: '垂发单元', min: 1, max: 8, def: 4, weight: 0.8, unit: '格' }] },
   radar: { name: '雷达', cat: 'weapon', color: 0xc05a3a, density: 0.6, strength: 45, size: [1, 3, 1], desc: '探测范围内的敌船与弹药（不参与操控）',
     params: [{ key: 'range', label: '探测半径', min: 150, max: 1800, step: 10, def: 900, weight: 0.002, unit: 'm' }] },
-  sam: { name: '防空导弹架', cat: 'weapon', color: 0x7aa35e, density: 1.0, strength: 60, size: [2, 1, 2], desc: '倾斜发射，可锁定空中与水面目标，也可自动拦截来袭导弹。可选轻型/标准/重型三种导弹规格：轻型弹轻、弹速快、拦截射程近且单发拦截率较低；重型弹重、战斗部大、单发拦截率更高但更慢更易被敌方拦截，弹药重量随规格变化', fixed: true,
+  sam: { name: '防空导弹架', cat: 'weapon', color: 0x7aa35e, density: 1.0, strength: 60, size: [2, 1, 2], desc: '倾斜发射，可锁定空中与水面目标，也可自动拦截来袭导弹；多座防空导弹架一起工作会叠加提高拦截率（1-∏(1-pk)）。可选轻型/标准/重型三种导弹规格：轻型弹轻、弹速快、拦截射程近且单发拦截率较低；重型弹重、战斗部大、单发拦截率更高但更慢更易被敌方拦截，弹药重量随规格变化', fixed: true,
     params: [specParam('导弹规格'), { key: 'tubes', label: '发射管', min: 1, max: 4, def: 2, weight: 1.5, unit: '管' }] },
   rocket: { name: '火箭炮塔', cat: 'weapon', color: 0x9a4a2a, density: 1.1, strength: 65, size: [2, 2, 2], rotary: true, desc: '旋转发射架，无制导火箭弹，适合近战洗甲板',
     params: [{ key: 'tubes', label: '管数', min: 2, max: 12, step: 2, def: 4, weight: 1.0, unit: '管' }] },
   depth: { name: '深水炸弹投掷器', cat: 'weapon', color: 0x54606e, density: 1.2, strength: 70, size: [1, 1, 1], desc: '向船尾/侧面投掷，入水后延时爆炸',
     params: [{ key: 'count', label: '载弹', min: 1, max: 8, def: 2, weight: 2.5, unit: '枚' }] },
-  aa: { name: '防空炮', cat: 'weapon', color: 0x4f7a5c, density: 1.3, strength: 85, size: [1, 2, 2], rotary: true, desc: '射速快、仰角大（可打到天顶），发射近炸引信炮弹在目标附近空爆并留下浓密硝烟；专职对空/反导，对舰体只能刮伤轻甲（反舰请用舰炮/鱼雷/导弹），自动火控只在近距离自卫时对海开火；可自动对空/对海，也可由玩家手动操控。可选轻型/标准/重型三种弹药规格：轻型弹轻、初速与射速高但单发拦截成功率较低；重型弹重、单发拦截成功率与爆炸威力更高但射速略低',
+  aa: { name: '防空炮', cat: 'weapon', color: 0x4f7a5c, density: 1.3, strength: 85, size: [1, 2, 2], rotary: true, desc: '射速快、仰角大（可打到天顶），发射近炸引信炮弹在目标附近空爆并留下浓密硝烟；多座防空炮一起工作会叠加提高拦截率（1-∏(1-pk)）；专职对空/反导，对舰体只能刮伤轻甲（反舰请用舰炮/鱼雷/导弹），自动火控只在近距离自卫时对海开火；可自动对空/对海，也可由玩家手动操控。可选轻型/标准/重型三种弹药规格：轻型弹轻、初速与射速高但单发拦截成功率较低；重型弹重、单发拦截成功率与爆炸威力更高但射速略低',
     params: [specParam('弹药规格'), { key: 'caliber', label: '口径 mm', min: 30, max: 76, step: 1, def: 40, weight: 0.017, unit: 'mm' }] },
   // ===== 航空弹药（舰载机视为“弹药”：每块=1架次储备，每次放飞都会在升降平台上刷新一架）=====
   fighter: { name: '舰载战斗机', cat: 'ammo', color: 0x6f8fb0, density: 2.2, strength: 55, size: [2, 1, 2], desc: '虚拟舰载机（航空弹药）：方块只是弹药储备，每块储备 1 架次，不占甲板、不显示实体战机。使用时（玩家登机/AI 放飞）才在「战斗机升降平台」上生成并按住 W 加速滑跑；不预算甲板净空——甲板够长就自然起飞，不够长或被挡住就冲出甲板/撞毁。降落到甲板需「阻拦索」钩停，回收后重新变为储备；被击落/坠毁后等待补充。可自动执行任务，也可玩家第三人称追尾视角手动驾驶；能投弹、机枪扫射，撞上敌舰也会造成伤害',
