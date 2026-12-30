@@ -73,6 +73,28 @@ export class IslandField {
     return best > 0.02 ? best : 0;
   }
 
+  // 海床/地形高度（含水下浅滩）：>0 为陆地高度；<=0 为水深（负值）。
+  // 岛屿四周有一圈向海缓降的浅滩，船只会按吃水在浅滩处搁浅（吃水越深越早触底），而不是直接穿进山体。
+  seabedAt(x, z) {
+    let best = -40;
+    for (const isl of this.list) {
+      const dx = x - isl.cx, dz = z - isl.cz;
+      const d = Math.hypot(dx, dz);
+      const outer = isl.foot * 1.75; // 浅滩外缘（再往外为深水）
+      if (d > outer) continue;
+      if (d <= isl.foot) {
+        const h = this.heightAt(x, z);
+        if (h > 0) { if (h > best) best = h; continue; }
+      }
+      const t0 = isl.foot * 0.9;
+      const t = clamp01((d - t0) / Math.max(1, outer - t0));
+      const depth = 0.2 + Math.pow(t, 1.25) * 40; // 岸边 0.2m 渐深到 40m（与深海外缘连续衔接）
+      const y = -depth;
+      if (y > best) best = y;
+    }
+    return best;
+  }
+
   // 两点之间是否被山体遮挡（线段采样：地形高度 > 视线高度即遮挡）
   losBlocked(ax, ay, az, bx, by, bz) {
     if (!this.list.length) return false;

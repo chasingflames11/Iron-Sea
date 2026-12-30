@@ -1,4 +1,4 @@
-// v0.1.1 回归：
+// v0.1.2 回归：
 //  A. 螺旋桨必须完全浸没在水下才有动力（静态判定 / 边界 / 模板船正常 / 运行时随横倾·下沉刷新 / 出水停转 / HUD 提示）；
 //  B. 联机房间「吨位档次要求」：房主设置（预设 + 自定义上下限 + 非法范围校验），只允许总吨位在范围内的战舰加入；
 //     加入时不符合直接拒绝并告知实际吨位；房间内不符合者标记「吨位不符」、不能准备/开始；合法后正常开局。
@@ -43,9 +43,9 @@ async function openLan(page) {
 }
 async function pickTemplateTier(page, tier) {
   return page.evaluate(async (t) => {
-    const { makeTemplate } = await import('./js/designs.js?v=0.1.1');
-    const { fullStats } = await import('./js/shipdata.js?v=0.1.1');
-    const store = await import('./js/store.js?v=0.1.1');
+    const { makeTemplate } = await import('./js/designs.js?v=0.1.2');
+    const { fullStats } = await import('./js/shipdata.js?v=0.1.2');
+    const store = await import('./js/store.js?v=0.1.2');
     const sd = makeTemplate(t);
     window.__app.shipData = sd;
     try { store.setCurrent(sd); } catch (e) { }
@@ -105,9 +105,9 @@ try {
   const partA = await H.evaluate(async () => {
     const checks = [];
     const ok = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const { ShipData, fullStats, computeStats, propWeights, propUnderwater } = await import('./js/shipdata.js?v=0.1.1');
-    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.1');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
+    const { ShipData, fullStats, computeStats, propWeights, propUnderwater } = await import('./js/shipdata.js?v=0.1.2');
+    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.2');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
     const app = window.__app;
     const out = {};
 
@@ -391,6 +391,6 @@ try {
   try { if (H) await H.evaluate(() => { try { window.__app.leaveRoom(); if (window.__app.battle) window.__app.battle.dispose(); } catch (e) { } }); } catch (e) { }
   try { if (G) await G.evaluate(() => { try { window.__app.leaveRoom(); if (window.__app.battle) window.__app.battle.dispose(); } catch (e) { } }); } catch (e) { }
   try { await browser?.close(); } catch (e) { }
-  console.log(`\n== v0.1.1 螺旋桨水下判定与房间吨位要求: ${pass} 通过, ${fail} 失败 ==`);
+  console.log(`\n== v0.1.2 螺旋桨水下判定与房间吨位要求: ${pass} 通过, ${fail} 失败 ==`);
   process.exit(fail ? 1 : 0);
 }

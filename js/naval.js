@@ -19,6 +19,16 @@ export function createOcean(scene) {
   const SIZE = 6000, SEG = 180;
   const geo = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
   geo.rotateX(-Math.PI / 2);
+  // 船体舱室遮挡：把各舰「未进水的空气舱格」写入一张占用图集，海面着色器在舱内丢弃片元，
+  // 这样低于水面但没进水的舱室不会透出海面（进水的舱格才显示水）
+  const OCC_N = 8, ATLAS_W = 2048, ATLAS_H = 1024;
+  const atlasData = new Uint8Array(ATLAS_W * ATLAS_H * 4);
+  const atlasTex = new THREE.DataTexture(atlasData, ATLAS_W, ATLAS_H, THREE.RGBAFormat, THREE.UnsignedByteType);
+  atlasTex.magFilter = THREE.NearestFilter; atlasTex.minFilter = THREE.NearestFilter;
+  atlasTex.generateMipmaps = false; atlasTex.needsUpdate = true;
+  const occInv = Array.from({ length: OCC_N }, () => new THREE.Matrix4());
+  const occOff = Array.from({ length: OCC_N }, () => new THREE.Vector4());
+  const occDim = Array.from({ length: OCC_N }, () => new THREE.Vector4());
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -30,6 +40,13 @@ export function createOcean(scene) {
       uSky: { value: sc(0xc4e6f7) },
       uFog: { value: sc(0xd9ecf8) },
       uFogDensity: { value: 0.0011 },
+      uOcc: { value: atlasTex },
+      uOccReady: { value: 0 },
+      uOccShipCount: { value: 0 },
+      uOccShipInv: { value: occInv },
+      uOccShipOff: { value: occOff },
+      uOccShipDim: { value: occDim },
+      uAtlasSize: { value: new THREE.Vector2(ATLAS_W, ATLAS_H) },
       ...WAVE,
     },
     vertexShader: /* glsl */`
@@ -51,6 +68,12 @@ export function createOcean(scene) {
     fragmentShader: /* glsl */`
       uniform float uTime, uFogDensity;
       uniform vec3 uCam, uSunDir, uSunColor, uDeep, uShallow, uSky, uFog;
+      uniform sampler2D uOcc;
+      uniform float uOccReady, uOccShipCount;
+      uniform mat4 uOccShipInv[8];
+      uniform vec4 uOccShipOff[8];
+      uniform vec4 uOccShipDim[8];
+      uniform vec2 uAtlasSize;
       varying vec3 vWorld; varying vec3 vNormal; varying float vHeight;
       // 程序化细波法线扰动
       vec3 ripple(vec2 p){
@@ -64,6 +87,19 @@ export function createOcean(scene) {
         return vec3(-g.x, 1.0, -g.y);
       }
       void main(){
+        // 船舱遮挡：海面片元落在尚未进水的空气舱格内 → 丢弃，避免干舱里透出海面
+        if (uOccReady > 0.5) {
+          for (int i = 0; i < 8; i++) {
+            if (float(i) >= uOccShipCount) break;
+            vec3 lp = (uOccShipInv[i] * vec4(vWorld, 1.0)).xyz;
+            vec3 cc = floor(lp + uOccShipOff[i].xyz);
+            vec4 dm = uOccShipDim[i];
+            if (cc.x >= 0.0 && cc.x < dm.x && cc.y >= 0.0 && cc.y < dm.y && cc.z >= 0.0 && cc.z < dm.z) {
+              vec2 uv = (vec2(dm.w + cc.x + cc.z * dm.x, uOccShipOff[i].w + cc.y) + 0.5) / uAtlasSize;
+              if (texture2D(uOcc, uv).r > 0.5) discard;
+            }
+          }
+        }
         vec3 n = normalize(vNormal + ripple(vWorld.xz) - vec3(0.0,1.0,0.0));
         vec3 V = normalize(uCam - vWorld);
         float dist = length(uCam - vWorld);
@@ -92,13 +128,46 @@ export function createOcean(scene) {
   scene.add(mesh);
   return {
     mesh, mat,
-    update(camPos, t) {
+    update(camPos, t, ships) {
       mat.uniforms.uTime.value = t;
       mat.uniforms.uCam.value.copy(camPos);
       // 海面跟随相机（按网格对齐，避免水平漂移）
       const step = SIZE / SEG;
       mesh.position.x = Math.round(camPos.x / (step * 4)) * step * 4;
       mesh.position.z = Math.round(camPos.z / (step * 4)) * step * 4;
+
+      // 船舱遮挡图集：把每艘船「未进水的空气舱格」排入图集并上传世界矩阵倒数
+      let count = 0, cx = 0, cy = 0, rowH = 0, copied = false;
+      if (ships && ships.length) {
+        for (const s of ships) {
+          if (count >= OCC_N) break;
+          const occ = s && s._occ;
+          if (!occ || !occ.any || !occ.rows || !s.body) continue;
+          const w = occ.Lx * occ.Lz, h = occ.Ly;
+          if (w > ATLAS_W || h > ATLAS_H) continue;
+          if (cx + w > ATLAS_W) { cx = 0; cy += rowH + 1; rowH = 0; }
+          if (cy + h > ATLAS_H) break;
+          if (occ.dirty || occ.slotX !== cx || occ.slotY !== cy || occ.slotW !== w) {
+            for (let iy = 0; iy < h; iy++) {
+              for (let k = 0; k < w; k++) {
+                const v = occ.rows[iy * w + k];
+                const di = ((cy + iy) * ATLAS_W + (cx + k)) * 4;
+                atlasData[di] = v; atlasData[di + 1] = v; atlasData[di + 2] = v; atlasData[di + 3] = 255;
+              }
+            }
+            occ.slotX = cx; occ.slotY = cy; occ.slotW = w; occ.dirty = false; copied = true;
+          }
+          s.body.updateWorldMatrix(true, false);
+          occInv[count].copy(s.body.matrixWorld).invert();
+          occOff[count].set(occ.ox, occ.oy, occ.oz, cy);
+          occDim[count].set(occ.Lx, occ.Ly, occ.Lz, cx);
+          count++;
+          cx += w + 1; rowH = Math.max(rowH, h);
+        }
+      }
+      if (copied) atlasTex.needsUpdate = true;
+      mat.uniforms.uOccShipCount.value = count;
+      mat.uniforms.uOccReady.value = count > 0 ? 1 : 0;
     },
   };
 }

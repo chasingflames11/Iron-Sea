@@ -37,7 +37,7 @@ async function scenario(fn, arg) {
     E.x = 0; E.z = 0; E.heading = 0; E.pos.set(0, 0, 0); E.syncWorld(0); E.speed = 0;
     P.x = -260; P.z = 0; P.heading = 0; P.pos.set(-260, 0, 0); P.syncWorld(0); P.speed = 0;
     P.throttle = 0; P.steer = 0;
-    // v1.21 起玩家武器默认自动射击：本测试只验证近防炮拦截，先静音 P 的进攻武器（保留近防炮自动）
+    // 玩家武器默认自动射击：本测试只验证近防炮拦截，先静音 P 的进攻武器（保留近防炮自动）
     for (const b of P.blocks) if (b.alive && ['gun', 'vls', 'sam', 'rocket', 'torpedo', 'depth', 'aa'].includes(b.type)) b.autoOn = false;
     const ctx = { bt, P, E, THREE, launchMissile };
     const body = new Function('ctx', `return (${src})(ctx, ${JSON.stringify(arg)});`);

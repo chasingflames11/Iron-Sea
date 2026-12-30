@@ -1,10 +1,10 @@
 // 战斗中的军舰：方块级毁伤、真实浮力/进水/倾覆、动力、武器实时状态
 import * as THREE from '../lib/three.module.js';
-import { TT, blockSize, blockDims, blockStrength, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.1';
-import { fullStats, computeStats, computePropulsion, propWeights, propUnderwater, powerThrustCap, PROP_TURN_PER_THRUST } from './shipdata.js?v=0.1.1';
-import { reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.1';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.1';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
+import { TT, blockSize, blockDims, blockStrength, blockWeight, ammoWeight, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.2';
+import { fullStats, computeStats, computePropulsion, propWeights, propUnderwater, powerThrustCap, PROP_TURN_PER_THRUST } from './shipdata.js?v=0.1.2';
+import { reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.2';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.2';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.2';
 
 function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
 const STEEL_D = 7.85, SEA = 1.025;
@@ -47,6 +47,10 @@ export class Warship {
     this._collisionCd = 0;      // 撞击伤害冷却（避免持续接触每帧结算）
     this._integrityDirty = false; // 有方块被摧毁，待做连通性/悬空结构检查
     this._collapsing = false;
+    this.grounded = false;      // 是否搁浅（龙骨触底）
+    this.groundPen = 0;         // 龙骨压入海床的深度（m），用于把船体抬到海床上
+    this.groundedAt = -1e9;     // 最近一次触底时间（AI 脱浅用）
+    this._occ = null;           // 海面遮挡掩码（未进水的空气舱格）
     this.build();
     this.game.scene.add(this.group);
   }
@@ -92,6 +96,7 @@ export class Warship {
         cells: sc.cells, breached: false, openings: [], flooded: 0, rate: 0,
       };
       comp._openKeys = new Set();
+      comp.cellsByY = sc.cells.slice().sort((a, b) => a[1] - b[1]); // 进水时水从底部向上灌
       this.airComps.push(comp);
       this.airTotal += sc.vol;
       for (const c of sc.cells) this.airMap.set(c[0] + ',' + c[1] + ',' + c[2], comp);
@@ -107,12 +112,180 @@ export class Warship {
     }
     const keys = [...cap.keys()].sort((a, b) => a - b);
     this.floodBudget = Math.min(st.weight * 1.0, st.wetCells * 0.95 + 4);
+    // 静稳性几何量（设计状态）：KB / BM（横摇、纵摇）/ KG，用于由重力-浮力-推力力矩反解平衡倾角
+    {
+      const V = Math.max(1, st.weight / SEA);
+      const wp = st.waterplane || { area: 0, Ix: 0, Iz: 0 };
+      this.KB0 = st.buoy.y - st.minY;
+      this.BMt = wp.Ix / V;
+      this.BMl = wp.Iz / V;
+      this.KG0 = st.com.y - st.minY;
+      // 设计状态的重心-浮心水平偏移：作为建造基准，仅用于吸收整格量化误差（半格以内不倾船）
+      this._trimBase = { z: st.com.z - st.buoy.z, x: st.com.x - st.buoy.x };
+    }
+    this._initOcc(st);
+    this._buildKeelSamples(st);
     // 初始转弯惯性（每秒角速度）
     this.inertiaX = Math.max(0.05, st.turn); // 暂存
     this.inertiaZ = 0;
     this.tmpV = new THREE.Vector3();
     this.pos = new THREE.Vector3(this.x, 0, this.z);
     this.syncWorld(0);
+  }
+
+  // ---------- 海面遮挡掩码：未进水的空气舱格不显示海面（进水的舱格才显示水）----------
+  _initOcc(st) {
+    const Lx = Math.max(1, st.maxX - st.minX), Ly = Math.max(1, st.maxY - st.minY), Lz = Math.max(1, st.maxZ - st.minZ);
+    this._occ = {
+      Lx, Ly, Lz, minX: st.minX, minY: st.minY, minZ: st.minZ,
+      ox: st.com.x - st.minX, oy: st.com.y - st.minY, oz: st.com.z - st.minZ,
+      rows: new Uint8Array(Lx * Ly * Lz),
+      dirty: true, sig: -1, any: false, slotX: -1, slotY: -1, slotW: 0,
+    };
+    this._occSync(true);
+  }
+  _occSync(force) {
+    const occ = this._occ; if (!occ) return;
+    let sig = 0;
+    for (const c of this.airComps) sig += Math.round(c.flooded * 2);
+    if (!force && sig === occ.sig) return;
+    occ.sig = sig;
+    const { Lx, Ly, Lz, minX, minY, minZ, rows } = occ;
+    rows.fill(0);
+    let any = false;
+    for (const c of this.airComps) {
+      let rem = c.flooded || 0;
+      for (const cell of c.cellsByY) {
+        if (rem >= 0.5) { rem -= 1; continue; } // 该格已被水灌满 → 允许海面显示（舱内可见水）
+        rem = 0;
+        const ix = cell[0] - minX, iy = cell[1] - minY, iz = cell[2] - minZ;
+        if (ix < 0 || ix >= Lx || iy < 0 || iy >= Ly || iz < 0 || iz >= Lz) continue;
+        rows[(iy * Lz + iz) * Lx + ix] = 255;
+        any = true;
+      }
+    }
+    occ.any = any;
+    occ.dirty = true;
+  }
+
+  // ---------- 质量特性：存活方块 + 舱内积水的重量与重心（网格坐标）----------
+  massProps() {
+    let W = 0, sx = 0, sy = 0, sz = 0;
+    for (const b of this.blocks) {
+      if (!b.alive) continue;
+      const t = TT[b.type];
+      let w = blockWeight(b.type, b.params);
+      if (t.cat === 'weapon' || t.cat === 'ammo') w += (b.ammo || 0) * ammoWeight(b.type, b.params); // Warship 方块的 ammo 是剩余弹药数
+      W += w;
+      sx += (b.x + b.size[0] / 2) * w; sy += (b.y + b.size[1] / 2) * w; sz += (b.z + b.size[2] / 2) * w;
+    }
+    if (this.airComps) for (const c of this.airComps) {
+      if (!(c.flooded > 1e-4)) continue;
+      // 舱内积水按舱容从底部向上灌满，水体重心随液面升高
+      let rem = Math.min(c.flooded, c.cells.length), wx = 0, wy = 0, wz = 0, vsum = 0;
+      for (const cell of (c.cellsByY || c.cells)) {
+        if (rem <= 1e-6) break;
+        const take = Math.min(1, rem); rem -= take; vsum += take;
+        wx += (cell[0] + 0.5) * take; wy += (cell[1] + 0.5) * take; wz += (cell[2] + 0.5) * take;
+      }
+      if (vsum > 0) { W += vsum * SEA; sx += wx * SEA; sy += wy * SEA; sz += wz * SEA; }
+    }
+    if (!(W > 1e-6)) return { W: 1e-6, cx: this.stats0.com.x, cy: this.stats0.com.y, cz: this.stats0.com.z };
+    return { W, cx: sx / W, cy: sy / W, cz: sz / W };
+  }
+
+  // 螺旋桨/涡轮喷流对船体的力矩（吨力·米）：推力作用点偏离重心产生抬艏/横倾力矩；侧推器产生横倾力矩
+  _propTorque(com) {
+    let raw = 0;
+    for (const b of this.blocks) if (b.alive && !(b.type === 'propeller' && b.wet === false)) raw += b.thrustW;
+    if (!(raw > 1e-6)) return { tx: 0, tz: 0 };
+    const th = clamp(this.throttle || 0, -0.45, 1);
+    if (Math.abs(th) < 1e-4) return { tx: 0, tz: 0 };
+    const total = Math.min(raw, powerThrustCap(this.enginePowerAlive())) * this.engineRatio();
+    const FCOEF = 0.04; // 推力单位 → 吨力等效（计入船体水动阻尼，满油门抬头是有限的小角度）
+    let tx = 0, tz = 0;
+    for (const b of this.blocks) {
+      if (!b.alive || !(b.thrustW > 0)) continue;
+      if (b.type === 'propeller' && b.wet === false) continue;
+      const mag = total * (b.thrustW / raw) * th * FCOEF;
+      if (!(Math.abs(mag) > 1e-9)) continue;
+      const dv = blockDirVec(b.dir || 0);
+      const Fx = -dv[0] * mag, Fz = -dv[2] * mag; // 喷流方向的反作用力即船体所受推力
+      const ry = (b.y + b.size[1] / 2) - com.cy;
+      tx += ry * Fz;   // τx = ry·Fz - rz·Fy (Fy=0)
+      tz += -ry * Fx;  // τz = rx·Fy - ry·Fx (Fy=0)；推力在重心下方 → 抬艏
+    }
+    return { tx, tz };
+  }
+
+  // 船体局部（网格）处当前水面的高度：计入进水下沉与纵倾/横倾后的倾斜水面
+  _localWaterY(gx, gz) {
+    const st = this.stats0;
+    return st.waterlineY + this.sinkDepth() - this.pitch * (gx - st.com.x) + this.roll * (gz - st.com.z);
+  }
+
+  // ---------- 搁浅（龙骨触底）----------
+  // 龙骨采样点（网格坐标）：取最底层方块的足印，9 点采样
+  _buildKeelSamples(st) {
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, n = 0;
+    for (const b of this.baseSd.blocks) {
+      if (b.y !== st.minY) continue;
+      const s = blockDims(b.type, b.dir || 0);
+      x0 = Math.min(x0, b.x); x1 = Math.max(x1, b.x + s[0]);
+      z0 = Math.min(z0, b.z); z1 = Math.max(z1, b.z + s[2]); n++;
+    }
+    if (!n) { x0 = st.minX; x1 = st.maxX; z0 = st.minZ; z1 = st.maxZ; }
+    const pad = 0.15, xa = x0 + pad, xb = x1 - pad, za = z0 + pad, zb = z1 - pad, xm = (xa + xb) / 2, zm = (za + zb) / 2;
+    this._keelSamples = [[xa, za], [xa, zb], [xb, za], [xb, zb], [xm, za], [xm, zb], [xa, zm], [xb, zm], [xm, zm]];
+  }
+  _keelWorldY(lx, lz, wx, wz) {
+    const st = this.stats0;
+    const t = (this.game && this.game.time) || 0;
+    return waveHeight(wx, wz, t) - st.draft - this.sinkDepth() + this.pitch * lx - this.roll * lz;
+  }
+  // 返回龙骨相较海床的最大压入深度（>0 表示触底；m）
+  _terrainPen(px, pz, heading) {
+    if (!this.game || !this.game.seabedAt || !this._keelSamples) return 0;
+    const st = this.stats0;
+    const c = Math.cos(heading), s = Math.sin(heading);
+    let pen = 0;
+    for (const [gx, gz] of this._keelSamples) {
+      const lx = gx - st.com.x, lz = gz - st.com.z;
+      const wx = px + lx * c + lz * s, wz = pz - lx * s + lz * c;
+      const bed = this.game.seabedAt(wx, wz);
+      if (!(bed > -39)) continue;
+      const p1 = bed - this._keelWorldY(lx, lz, wx, wz); // 龙骨低于海床的深度
+      if (p1 > pen) pen = p1;
+    }
+    return pen;
+  }
+  // 高速冲滩/触底：对触底处船底方块造成撞击损伤并溅起水花
+  _runGround(v, px, pz) {
+    const st = this.stats0;
+    const p = Math.min(14, Math.max(0, v - 1.2));
+    if (p <= 0.25 || !this.game) return;
+    const c = Math.cos(this.heading), s = Math.sin(this.heading);
+    let bx = px, bz = pz, best = 0;
+    for (const [gx, gz] of this._keelSamples) {
+      const lx = gx - st.com.x, lz = gz - st.com.z;
+      const wx = px + lx * c + lz * s, wz = pz - lx * s + lz * c;
+      const bed = this.game.seabedAt ? this.game.seabedAt(wx, wz) : -40;
+      if (!(bed > -39)) continue;
+      const pen = bed - this._keelWorldY(lx, lz, wx, wz);
+      if (pen > best) { best = pen; bx = wx; bz = wz; }
+    }
+    if (best <= 0) return;
+    const ct = this.collisionContact(bx, bz, st.minY + 0.5);
+    if (ct.blocks.length) this.applyCollisionDamage(ct.blocks, Math.min(240, p * p * 3.2), {});
+    const t = (this.game.time || 0);
+    const wy = waveHeight(bx, bz, t) + 0.3;
+    const wp = new THREE.Vector3(bx, wy, bz);
+    if (this.game.effects) {
+      this.game.effects.waterBoom?.(wp, 0.9 + Math.min(1.6, p * 0.12));
+      this.game.effects.smoke?.(new THREE.Vector3(bx, wy + 0.4, bz), 1.2 + p * 0.08, 0xcfc8b8, 0.9);
+    }
+    if (this.game.sfx) this.game.sfx.explosion(wp, 0.5 + Math.min(1.0, p * 0.06));
+    this.game.shakeAt?.(wp, Math.min(0.5, 0.1 + p * 0.03));
   }
 
   createBlock(b) {
@@ -491,9 +664,10 @@ export class Warship {
       if (!this.lostMap) this.lostMap = new Map();
       for (const c of b.cells) this.lostMap.set(c[0] + ',' + c[1] + ',' + c[2], 1);
     }
-    // 进水：水线以下方块被毁 -> 所在位置成为缺口
+    // 进水：只有破口位于「当前局部水面」以下才会进水（计入进水下沉与横倾/纵倾）：
+    // 甲板/水线以上开洞保持气密，不进水；船体倾斜或继续下沉使破口没入水中后才开始灌水
     for (const c of b.cells) {
-      const underWl = c[1] + 0.5 < this.stats0.waterlineY;
+      const underWl = c[1] + 0.5 < this._localWaterY(c[0] + 0.5, c[2] + 0.5);
       // 空心船体：被毁格若紧贴封闭空气舱室，就在该舱室上开了破口 → 只标记舱室进水
       // （灌水速率按破口面积/水头由 step() 的舱室进水逻辑计算；水线以上的破口暂不进，随下沉/倾斜淹没后才开始灌）
       let hitAir = false;
@@ -536,16 +710,20 @@ export class Warship {
         this.quadW[qz] += qunit * (sz >= 0 ? 0.75 : 1.15);
       }
     }
-    // 重弹（导弹/鱼雷/深弹/大口径炮）额外进水与倾斜：一次爆炸只计一次，不随摧毁块数叠加
+    // 重弹（导弹/鱼雷/深弹/大口径炮）额外进水与倾斜：一次爆炸只计一次；且只有破口在水下才进水（甲板中弹不进水）
     if (opts.big && !opts._bigDone) {
       opts._bigDone = true;
-      // 空心船体的进水主要来自舱室破口，重弹只补少量冲击进水与倾斜
-      const hollow = this.airTotal > 0;
-      this.floodRate = Math.min(this.floodCapRate(), this.floodRate + (hollow ? 0.12 : 0.45));
-      const qx = b.lx >= 0 ? 0 : 2, qz = b.lz >= 0 ? 1 : 3;
-      if (!this.quadW) this.quadW = [0, 0, 0, 0];
-      const qw = hollow ? 0.1 : 0.3;
-      this.quadW[qx] += qw; this.quadW[qz] += qw;
+      let anyUnder = false;
+      for (const c of b.cells) if (c[1] + 0.5 < this._localWaterY(c[0] + 0.5, c[2] + 0.5)) { anyUnder = true; break; }
+      if (anyUnder) {
+        // 空心船体的进水主要来自舱室破口，重弹只补少量冲击进水与倾斜
+        const hollow = this.airTotal > 0;
+        this.floodRate = Math.min(this.floodCapRate(), this.floodRate + (hollow ? 0.12 : 0.45));
+        const qx = b.lx >= 0 ? 0 : 2, qz = b.lz >= 0 ? 1 : 3;
+        if (!this.quadW) this.quadW = [0, 0, 0, 0];
+        const qw = hollow ? 0.1 : 0.3;
+        this.quadW[qx] += qw; this.quadW[qz] += qw;
+      }
     }
     // 连锁
     if (!opts.chain) {
@@ -599,14 +777,20 @@ export class Warship {
     this._integrityDirty = false;
     const alive = this.blocks.filter(b => b.alive);
     if (alive.length <= 1) return 0;
-    const cellMap = this.cellMap;
-    if (!cellMap) return 0;
     this._collapsing = true;
     let removed = 0;
     try {
       const visited = new Set();
       const comps = [];
       const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+      // 格 -> 占用该格的全部存活方块（重叠加放的历史存档也能正确连通，不会被误判为悬空脱落）
+      const cellBlocks = new Map();
+      for (const b of alive) for (const c of b.cells) {
+        const kk = c[0] + ',' + c[1] + ',' + c[2];
+        let arr = cellBlocks.get(kk);
+        if (!arr) cellBlocks.set(kk, arr = []);
+        arr.push(b);
+      }
       for (const b0 of alive) {
         if (visited.has(b0)) continue;
         const comp = [];
@@ -619,8 +803,9 @@ export class Warship {
           cells += cur.size[0] * cur.size[1] * cur.size[2];
           for (const c of cur.cells) {
             for (let d = 0; d < 6; d++) {
-              const nb = cellMap.get((c[0] + DIRS[d][0]) + ',' + (c[1] + DIRS[d][1]) + ',' + (c[2] + DIRS[d][2]));
-              if (nb && nb.alive && !visited.has(nb)) { visited.add(nb); stack.push(nb); }
+              const arr = cellBlocks.get((c[0] + DIRS[d][0]) + ',' + (c[1] + DIRS[d][1]) + ',' + (c[2] + DIRS[d][2]));
+              if (!arr) continue;
+              for (const nb of arr) if (nb.alive && !visited.has(nb)) { visited.add(nb); stack.push(nb); }
             }
           }
         }
@@ -656,12 +841,12 @@ export class Warship {
   }
 
   // ---------- 船体碰撞：接触点附近的方块与结构强度 ----------
-  collisionContact(wx, wz) {
+  collisionContact(wx, wz, gy) {
     const c = Math.cos(this.heading), s = Math.sin(this.heading);
     const dx = wx - this.x, dz = wz - this.z;
     const gx = dx * c - dz * s + this.origin.x;
     const gz = dx * s + dz * c + this.origin.z;
-    const gy = this.stats0.waterlineY; // 接触发生在水线附近，优先取船壳侧面方块
+    gy = gy ?? this.stats0.waterlineY; // 默认取水线附近（船体碰撞）；搁浅时传入船底高度取船底方块
     const cand = [];
     for (const b of this.blocks) {
       if (!b.alive) continue;
@@ -785,10 +970,21 @@ export class Warship {
     const fx = Math.cos(this.heading), fz = -Math.sin(this.heading);
     {
       let nx = this.x + fx * this.speed * dt, nz = this.z + fz * this.speed * dt;
-      // 岛屿/山体阻挡：船体不能驶上山体（搁浅减速）
-      const ih = this.game.islandHeightAt ? this.game.islandHeightAt(nx + fx * this.L * 0.42, nz + fz * this.L * 0.42) : 0;
-      if (ih > 0.4) { this.speed *= Math.max(0, 1 - dt * 6); nx = this.x; nz = this.z; this.grounded = true; }
-      else this.grounded = false;
+      // 搁浅：按吃水、进水下沉与横倾/纵倾后的龙骨高度，与船底足印下方的海床高度比较；
+      // 海床比当前位置更浅（船底顶住海床）则本步无法前进，高速触底造成船底撞击损伤
+      const penHere = this._terrainPen(this.x, this.z, this.heading);
+      const candPen = this._terrainPen(nx, nz, this.heading);
+      if (candPen > Math.max(0, penHere) + 1e-3) {
+        if (!this.grounded && Math.abs(this.speed) > 1.2) this._runGround(Math.abs(this.speed), nx, nz);
+        nx = this.x; nz = this.z;
+        this.speed *= Math.max(0, 1 - dt * 9);
+        this.groundPen = Math.max(0, penHere);
+        this.grounded = true;
+      } else {
+        this.groundPen = Math.max(0, candPen);
+        this.grounded = candPen > 0.02;
+      }
+      if (this.grounded) this.groundedAt = (this.game.time || 0);
       this.x = nx; this.z = nz;
     }
     const ka = Math.min(1, dt * 2.5);
@@ -808,8 +1004,8 @@ export class Warship {
         if (remain <= 1e-3) { c.rate = 0; continue; }
         let area = 0, head = 0;
         for (const o of c.openings) {
-          // 破口处的当前局部水位（考虑船体纵倾 pitch 与横倾 roll）
-          const wlAt = wlBase - this.pitch * (o.x - st.com.x) + this.roll * (o.z - st.com.z);
+          // 破口处的当前局部水位（考虑进水下沉、船体纵倾 pitch 与横倾 roll）
+          const wlAt = this._localWaterY(o.x, o.z);
           const h = wlAt - o.y;
           if (h > 0.05) { area += 1; head += h; }
         }
@@ -855,6 +1051,7 @@ export class Warship {
       if (fb > 0.5 && this.sinkDepth() >= fb * 0.92) this.triggerSinking();
     }
     if (Math.abs(this.roll) > 1.42) this.triggerSinking();
+    this._occSync(false); // 舱内进水变化 → 同步海面遮挡掩码
   }
   quadSum() { const q = this.quadW || [0, 0, 0, 0]; return q[0] + q[1] + q[2] + q[3]; }
   // 当前总下沉比例 0..1（1=完全没入）
@@ -890,20 +1087,29 @@ export class Warship {
       // 联机客机：姿态/进水直接采用主机快照插值结果，不做本地弹簧模拟
       yOff = -this.sinkDepth();
     } else {
-      // 姿态来自进水分布（零和）：前/后差值 → 纵倾；右/左差值 → 横倾
-      const q = this.quadW || [0, 0, 0, 0];
-      const sub = this.floatSubmerged(); // 0..1
-      // 稳性折减：船体越宽、重心越低（stability 越高），同样破损下倾斜越小
-      const stabF = 0.42 + 0.58 * clamp(st.stability ?? 0.7, 0, 1);
-      // 进水越多倾斜越明显，但温和增长；且横倾有硬上限，避免少量破损就翻船
-      const scale = (0.35 + sub * 0.95) * stabF;
-      let rollT = clamp((q[1] - q[3]) * 0.28 * scale, -0.95, 0.95);
-      let pitchT = clamp((q[0] - q[2]) * 0.2 * scale, -0.4, 0.4);
-      // 未进水时随重量分布有轻微静态倾角
-      rollT += clamp(st.trimZ * 0.03 * stabF, -0.09, 0.09);
-      pitchT += clamp(st.trimX * 0.028, -0.11, 0.11);
-      // 转弯横倾
-      rollT += clamp(this.turnRate * 0.28 * (this.speed / Math.max(3, st.speed + 0.01)), -0.15, 0.15) * -1;
+      // 姿态：由「重力矩（存活方块+舱内积水）+ 浮力矩 + 推进力矩」的静稳性平衡反解倾角。
+      // 重力作用在重心，浮力作用在浮心：重心偏向哪一舷/哪一端，船就向哪一侧下沉；
+      // 推进器作用点偏离重心产生的力矩同样计入（螺旋桨在重心下方 → 加速时抬艏；单侧侧推 → 横倾）。
+      const mp = this.massProps();
+      const W = mp.W;
+      // 重心相对浮心的水平偏移。建造时整格量化（2 格宽设备无法居中于偶数宽船体）会带来 ≤ 半格 的基准偏移，
+      // 该部分在基准中扣除；之后由破损/进水/推力引起的偏移变化则全部按真实力矩计入
+      const tb = this._trimBase || { x: 0, z: 0 };
+      const dz0 = (mp.cz - st.buoy.z) - Math.sign(tb.z) * Math.min(Math.abs(tb.z), 0.25);
+      const dx0 = (mp.cx - st.buoy.x) - Math.sign(tb.x) * Math.min(Math.abs(tb.x), 0.5);
+      const dz = dz0, dx = dx0;
+      const KG = mp.cy - st.minY;
+      const GMt = Math.max(0.9, this.KB0 + this.BMt - KG); // 横稳心高（下限保证不因街机化载荷分布直接翻船）
+      const GMl = Math.max(1.8, this.KB0 + this.BMl - KG); // 纵稳心高
+      // 重力-浮力力矩（吨力·米）：τx 正 = +z（右舷）下沉；τz 正 = 船首抬升
+      let tx = W * dz, tz = -W * dx;
+      const pt = this._propTorque(mp);
+      tx += pt.tx; tz += pt.tz;
+      let rollT = clamp(tx / (W * GMt), -0.62, 0.62);
+      let pitchT = clamp(tz / (W * GMl), -0.32, 0.32);
+      // 转弯横倾：向转弯外侧倾斜（左转 → 右舷下沉 = +roll）
+      const spdF = clamp((this.speed || 0) / Math.max(1, st.speed), -1, 1);
+      rollT += clamp(this.turnRate * spdF * 0.2, -0.18, 0.18);
       // 波浪
       rollT += Math.sin(time * 0.9 + this.x * 0.06) * 0.017;
       pitchT += Math.sin(time * 1.1 + this.z * 0.06) * 0.011;
@@ -915,6 +1121,8 @@ export class Warship {
       this.pitch += this.pitchVel * dt;
       // 物理下沉量：进水量 / 水线面面积（空心船体进水越多沉得越深，破口陆续没入水面）
       yOff = -this.sinkDepth();
+      // 搁浅：船体被海床托起，龙骨贴在海床上
+      if (this.grounded && this.groundPen > 0) yOff += this.groundPen;
     }
     // 船体轮廓以水线对齐海面：重心相对水线偏移 wlRel，需反补，否则吃水浅但重心高的船会被整艘按进水里
     this.pos.set(this.x, wave + yOff - this.wlRel, this.z);
@@ -955,7 +1163,8 @@ export class Warship {
   }
 
   syncWorld(time) {
-    const y = waveHeight(this.x, this.z, time) - (this.wlRel || 0) - this.displaySinkY();
+    const lift = (this.grounded && !this.sinking) ? (this.groundPen || 0) : 0;
+    const y = waveHeight(this.x, this.z, time) - (this.wlRel || 0) - this.displaySinkY() + lift;
     if (this.pos) this.pos.set(this.x, y, this.z);
     this.group.position.set(this.x, y, this.z);
     this.group.rotation.set(0, this.heading, 0);

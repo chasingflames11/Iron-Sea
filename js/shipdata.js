@@ -1,5 +1,5 @@
 // 船只数据：方块列表 -> 网格、吃水、浮力、重心、推进等
-import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.1';
+import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.2';
 
 export function k(x, y, z) { return x + ',' + y + ',' + z; }
 
@@ -297,6 +297,30 @@ export function computeStats(sd) {
   if (bv > 0) { bx /= bv; by /= bv; bz /= bv; }
   st.buoy = { x: bx, z: bz, y: by };
   st.trimX = st.com.x - bx; st.trimZ = st.com.z - bz;
+  // 水线面几何（截面为实心方块 + 舱内空气）：提供水线面面积与绕纵轴/横轴的面积惯性矩，
+  // 用于横摇/纵摇的静稳性计算（BM = I / V，恢复到正浮的力矩 = Δ·GM·sinθ）
+  {
+    const yWp = Math.min(maxY - 1, Math.floor(waterlineY - 1e-6));
+    const ly = yWp - minY + 1;
+    let n = 0, sx = 0, sz = 0;
+    const cols = [];
+    if (ly >= 0 && ly < H) {
+      const inAir = new Set();
+      for (const c of airCells) if (c[1] === ly) inAir.add(c[0] * D + c[2]);
+      for (let ix = 0; ix < W; ix++) for (let iz = 0; iz < D; iz++) {
+        if (solid[(ix * H + ly) * D + iz] || inAir.has(ix * D + iz)) {
+          const gx = ix - 1 + minX + 0.5, gz = iz - 1 + minZ + 0.5;
+          cols.push([gx, gz]); n++; sx += gx; sz += gz;
+        }
+      }
+    }
+    let Ix = 0, Iz = 0;
+    if (n > 0) {
+      const cx = sx / n, cz = sz / n;
+      for (const [x, z] of cols) { Ix += (z - cz) ** 2; Iz += (x - cx) ** 2; }
+    }
+    st.waterplane = { area: n, Ix, Iz, y: yWp };
+  }
   const halfW = Math.max(0.5, (maxZ - minZ) / 2), halfL = Math.max(0.5, (maxX - minX) / 2);
   const meta = (st.trimX / halfL) ** 2 * 0.8 + (st.trimZ / halfW) ** 2 * 2.0;
   st.stability = clamp01(1 - meta * 1.8);

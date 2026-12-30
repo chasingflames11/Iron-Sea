@@ -39,7 +39,7 @@ const res = await page.evaluate(async () => {
     const guns = P.blocks.filter(b => b.alive && b.type === 'gun');
     const b = guns[0];
     b.params.caliber = cal; b.ammo = 60;
-    // 把其余武器清空并关闭自动射击，避免干扰测量（v1.21 起玩家武器默认自动开火）
+    // 把其余武器清空并关闭自动射击，避免干扰测量（玩家武器默认自动开火）
     for (const o of P.blocks) if (o !== b && o.alive) { o.autoOn = false; if (o.type === 'ciws' || o.type === 'vls' || o.type === 'sam' || o.type === 'rocket' || o.type === 'torpedo') o.ammo = 0; }
     bt.active = true; bt.paused = false;
     bt.enterFP(b);

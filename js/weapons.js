@@ -1,7 +1,7 @@
 // 弹药系统：炮弹、鱼雷、导弹、火箭弹、深水炸弹、拦截弹
 import * as THREE from '../lib/three.module.js';
-import { damageOf, blastOf, blastFalloff, ammoWeight, rangeOf, TORPEDO_SPEED, TORPEDO_AIR_SPEED, ROCKET_SPEED, gunMuzzleSpeed, specOf, interceptChance } from './data.js?v=0.1.1';
-import { waveHeight, clamp } from './naval.js?v=0.1.1';
+import { damageOf, blastOf, blastFalloff, ammoWeight, rangeOf, TORPEDO_SPEED, TORPEDO_AIR_SPEED, ROCKET_SPEED, gunMuzzleSpeed, specOf, interceptChance } from './data.js?v=0.1.2';
+import { waveHeight, clamp } from './naval.js?v=0.1.2';
 
 
 const G = 18;

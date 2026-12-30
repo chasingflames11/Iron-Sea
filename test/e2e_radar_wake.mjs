@@ -34,7 +34,7 @@ async function scenario(fn) {
     P.ai = null; E.ai = null;
     E.x = 0; E.z = 0; E.heading = 0; E.speed = 0; E.throttle = 0; E.syncWorld(0);
     P.x = -260; P.z = 0; P.heading = 0; P.speed = 0; P.throttle = 0; P.syncWorld(0);
-    // v1.21 起玩家武器默认自动射击：本测试只测雷达/尾迹，静音玩家进攻武器以免自动射出的鱼雷干扰计数（保留近防炮，后面用例要测拦截）
+    // 玩家武器默认自动射击：本测试只测雷达/尾迹，静音玩家进攻武器以免自动射出的鱼雷干扰计数（保留近防炮，后面用例要测拦截）
     for (const b of P.blocks) if (b.alive && ['gun', 'vls', 'sam', 'rocket', 'torpedo', 'depth'].includes(b.type)) b.autoOn = false;
     const ctx = { bt, P, E, THREE };
     const body = new Function('ctx', `return (${src})(ctx);`);

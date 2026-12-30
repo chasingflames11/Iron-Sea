@@ -1,4 +1,4 @@
-// v0.1.1 回归：
+// v0.1.2 回归：
 //  A. 导弹（vls/sam）与防空武器（aa/ciws）多规格（轻型/标准/重型）：弹药重量、伤害、射程、射速、突防/拦截成功率
 //  B. 防空拦截改为概率判定：同一艘船的同类型防御对同一枚来袭弹只掷一次骰（共享判定），失败 = 突防
 //  C. 实战拦截率统计：近防炮单层 ~80%、混合多层 ~95%、轻重来袭弹差异、齐射逐发判定
@@ -46,9 +46,9 @@ try {
   const resA = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const D = await import('./js/data.js?v=0.1.1');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
-    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.1');
+    const D = await import('./js/data.js?v=0.1.2');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
+    const { makeTemplate, makeShip } = await import('./js/designs.js?v=0.1.2');
     const app = window.__app;
     const out = {};
     const SPECS = ['light', 'std', 'heavy'];
@@ -144,7 +144,7 @@ try {
     // ---- B. tryIntercept 概率判定与共享骰子 ----
     app.ais = [];
     app.showScreen('battle');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
     app.battle = new Battle(app, { playerSd: makeShip(3, 7, 'P'), ais: [{ tier: 3, ally: false, name: 'E', sd: makeShip(3, 8, 'E') }] });
     const bt = app.battle; bt.paused = true; bt.active = false;
     const wpn = bt.weapons;
@@ -359,11 +359,11 @@ try {
   const resB = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.1');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
-    const { makeShip } = await import('./js/designs.js?v=0.1.1');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
-    const { launchMissile } = await import('./js/weaponsys.js?v=0.1.1');
+    const THREE = await import('./lib/three.module.js?v=0.1.2');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
+    const { makeShip } = await import('./js/designs.js?v=0.1.2');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
+    const { launchMissile } = await import('./js/weaponsys.js?v=0.1.2');
     const app = window.__app;
     const out = {};
     const origRandom = Math.random;
@@ -508,5 +508,5 @@ try {
   try { if (H) { await H.goto('about:blank').catch(() => { }); await H.close().catch(() => { }); } } catch (e) { }
   try { if (browser) await browser.close(); } catch (e) { }
 }
-console.log(`\n== v0.1.1 新功能: ${pass} 通过, ${fail} 失败 ==`);
+console.log(`\n== v0.1.2 新功能: ${pass} 通过, ${fail} 失败 ==`);
 process.exit(fail ? 1 : 0);

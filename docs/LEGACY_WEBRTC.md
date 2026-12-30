@@ -3,11 +3,11 @@
 > ⚠️ **这是旧版兼容模式（`python server.py --no-authority`）的协议分析。**
 > 当前默认模式是**服务器权威**：战斗模拟运行在部署联机网关的机器上（`authority.mjs`，WebSocket 快照），
 > 房主浏览器不再参与计算，详见 **[LAN_MULTIPLAYER.md](LAN_MULTIPLAYER.md)**。
-> 旧模式仍可通过 `--no-authority` 使用。本文的直连协议基于 v1.29（当时 `iceServers: []`，仅局域网）；
-> 上游 v1.34 起旧模式新增了默认 STUN/TURN、`/api/ice` 与服务器 WebSocket 中继 `/ws/relay`（打洞失败自动中继，也可强制中继），
+> 旧模式仍可通过 `--no-authority` 使用。本文的直连协议基于早期版本（当时 `iceServers: []`，仅局域网）；
+> 当前版本的旧模式支持默认 STUN/TURN、`/api/ice` 与服务器 WebSocket 中继 `/ws/relay`（打洞失败自动中继，也可强制中继），
 > 因此 `--no-authority` 兼容模式也能公网联机。中继相关实现见 `server.py`（`WSConn` / `Hub.relay_*`）与 `js/main.js` 的 `hostStartRelay` / `guestStartRelay`。
 
-本文基于 v0.1.1 源码逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
+本文基于 v0.1.2 源码逐段阅读 `server.py`、`js/signal.js`、`js/net.js`、`js/main.js`、`js/game.js`、`js/weapons.js`、`js/autofire.js` 后整理，说明：
 
 1. 多个玩家是怎么被凑到一个房间、并建立直连的；
 2. 所有人的行动（驾驶、瞄准、开火、损管、舰载机……）是怎么同步给其他人的；
@@ -622,7 +622,7 @@ if (contactT <= 0) { contactT = 0.12; g.refreshContacts(); }  // 雷达接触每
 
 ---
 
-## 7. 源码索引（行号为当前 v0.1.1 源码）
+## 7. 源码索引（行号为当前 v0.1.2 源码）
 
 | 主题 | 位置 |
 | --- | --- |
@@ -646,4 +646,4 @@ if (contactT <= 0) { contactT = 0.12; g.refreshContacts(); }  // 雷达接触每
 
 ---
 
-*本文档基于源码静态分析整理（v0.1.1），如代码变更请以实际实现为准。*
+*本文档基于源码静态分析整理（v0.1.2），如代码变更请以实际实现为准。*

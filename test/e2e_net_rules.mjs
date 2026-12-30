@@ -26,10 +26,10 @@ await sleep(1000);
 const res = await page.evaluate(async () => {
   window.alert = () => { };
   const app = window.__app;
-  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
-  const { Battle } = await import('./js/game.js?v=0.1.1');
-  const { launchMissile } = await import('./js/weaponsys.js?v=0.1.1');
-  const { updateAutoFire, isAutoActive } = await import('./js/autofire.js?v=0.1.1');
+  const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
+  const { Battle } = await import('./js/game.js?v=0.1.2');
+  const { launchMissile } = await import('./js/weaponsys.js?v=0.1.2');
+  const { updateAutoFire, isAutoActive } = await import('./js/autofire.js?v=0.1.2');
 
   const makeShip = (name, extras) => {
     const sd = new ShipData();
@@ -126,7 +126,7 @@ const res = await page.evaluate(async () => {
     bt.ships[1].x = 90; bt.ships[1].syncWorld(0);
     const vls = bt.ships[1].blocks.find(x => x.type === 'vls');
     const launched = launchMissile(bt, bt.ships[1], vls, bt.ships[0], { cruiseAlt: 45 });
-    // v0.1.1 起拦截按规格成功率判定（非必中）：本项只验证“联机中近防炮自动防御规则仍生效”，固定随机数保证判定必成功
+    // v0.1.2 起拦截按规格成功率判定（非必中）：本项只验证“联机中近防炮自动防御规则仍生效”，固定随机数保证判定必成功
     const MR_CIWS = Math.random; Math.random = () => 0.5;
     let steps = 0;
     for (; steps < 60 * 28; steps++) {

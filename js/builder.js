@@ -1,10 +1,10 @@
 // 船坞：方块搭建、实时性能预测、模板/模板参数、保存
 import * as THREE from '../lib/three.module.js';
-import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.1';
-import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST } from './shipdata.js?v=0.1.1';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.1';
-import { createOcean, createSky } from './naval.js?v=0.1.1';
-import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.1';
+import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.2';
+import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST } from './shipdata.js?v=0.1.2';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.2';
+import { createOcean, createSky } from './naval.js?v=0.1.2';
+import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.2';
 
 const $ = id => document.getElementById(id);
 const hex = c => '#' + c.toString(16).padStart(6, '0');
@@ -1170,6 +1170,15 @@ export function drawSideView(ctx, W, H, blocks, st) {
   const wy = oy - st.waterlineY * sc;
   ctx.fillStyle = 'rgba(48, 142, 198, .28)';
   ctx.fillRect(0, wy, W, H - wy);
+  // 水线以下的封闭空气舱并未进水：把舱内空气格从水体里挖掉，避免干舱显示成有水
+  if (st.airComps && st.airComps.length) {
+    for (const comp of st.airComps) for (const c of comp.cells) {
+      const top = oy - (c[1] + 1) * sc, bot = oy - c[1] * sc;
+      const y0 = Math.max(top, wy);
+      if (bot <= y0 + 0.01) continue;
+      ctx.clearRect(ox + c[0] * sc, y0, sc, bot - y0);
+    }
+  }
   for (const b of blocks) {
     const s = blockDims(b.type, b.dir || 0);
     const col = TT[b.type].color;

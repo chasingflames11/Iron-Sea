@@ -1,4 +1,4 @@
-// 联机服务器地址诊断测试（boat v0.1.1）
+// 联机服务器地址诊断测试（boat v0.1.2）
 // 1) 「联机服务器」只填 IP（不写端口）时自动按 8765 处理并连上；
 // 2) 填成普通静态服务器（python -m http.server / 编辑器预览）占用端口时，明确提示 HTTP 404 且不是 server.py，并禁用建房/加入。
 import puppeteer from 'puppeteer-core';

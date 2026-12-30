@@ -1,7 +1,7 @@
 // 武器火控系统（玩家与 AI 共用）
 import * as THREE from '../lib/three.module.js';
-import { TT, damageOf, rangeOf, fireRate, gunMuzzleSpeed, ROCKET_SPEED, blastOf, specOf } from './data.js?v=0.1.1';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
+import { TT, damageOf, rangeOf, fireRate, gunMuzzleSpeed, ROCKET_SPEED, blastOf, specOf } from './data.js?v=0.1.2';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.2';
 
 const G = 18;
 

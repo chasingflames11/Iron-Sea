@@ -1,17 +1,17 @@
 // 战斗场景：生成舰船、驾驶、武器操控（第一人称）、HUD（仪表盘/雷达图/舰体情况图）
 import * as THREE from '../lib/three.module.js';
-import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.1';
-import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=0.1.1';
-import { Warship } from './ship.js?v=0.1.1';
-import { Weapons } from './weapons.js?v=0.1.1';
-import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.1';
-import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.1';
-import { updateAutoFire } from './autofire.js?v=0.1.1';
-import { drawTopView } from './builder.js?v=0.1.1';
-import { IslandField } from './islands.js?v=0.1.1';
-import { AirSystem } from './air.js?v=0.1.1';
-import { NetHost, NetGuest } from './net.js?v=0.1.1';
-import { teamName, teamColor } from './teams.js?v=0.1.1';
+import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.2';
+import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=0.1.2';
+import { Warship } from './ship.js?v=0.1.2';
+import { Weapons } from './weapons.js?v=0.1.2';
+import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.2';
+import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.2';
+import { updateAutoFire } from './autofire.js?v=0.1.2';
+import { drawTopView } from './builder.js?v=0.1.2';
+import { IslandField } from './islands.js?v=0.1.2';
+import { AirSystem } from './air.js?v=0.1.2';
+import { NetHost, NetGuest } from './net.js?v=0.1.2';
+import { teamName, teamColor } from './teams.js?v=0.1.2';
 
 const $ = id => document.getElementById(id);
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -139,7 +139,7 @@ export class Battle {
     else if (this.netMode === 'guest' && config.net?.session) this.netGuest = new NetGuest(this, config.net.session, this.selfIndex);
     if (this.netMode) {
       const hv = $('hud-version');
-      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.1 · 联机主机' : (config.net?.serverAuth ? 'v0.1.1 · 服务器权威' : 'v0.1.1 · 联机客机');
+      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.2 · 联机主机' : (config.net?.serverAuth ? 'v0.1.2 · 服务器权威' : 'v0.1.2 · 联机客机');
     }
   }
 
@@ -214,6 +214,7 @@ export class Battle {
 
   // 岛屿地形高度（米，0 = 海平面）
   islandHeightAt(x, z) { return this.islands ? this.islands.heightAt(x, z) : 0; }
+  seabedAt(x, z) { return this.islands ? this.islands.seabedAt(x, z) : -40; }
   // 两点之间视线是否被山体/岛屿遮挡（眼高默认取舰体水线以上 9m）
   losBlocked(a, b) {
     if (!this.islands || !this.islands.list.length) return false;
@@ -531,7 +532,7 @@ export class Battle {
       this.netGuest.frame(now, dt);
       this.updateVisual(dt);
       this.updateCamera(dt);
-      this.ocean.update(this.camera.position, this.time);
+      this.ocean.update(this.camera.position, this.time, this.ships);
       this.sky.position.copy(this.camera.position);
       this.renderer.render(this.scene, this.camera);
       this.updateHUD(dt);
@@ -548,7 +549,7 @@ export class Battle {
     if (this.netHost) this.netHost.tick(dt, now);
     this.updateVisual(dt);
     this.updateCamera(dt);
-    this.ocean.update(this.camera.position, this.time);
+    this.ocean.update(this.camera.position, this.time, this.ships);
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
     this.updateHUD(dt);
@@ -1576,6 +1577,7 @@ export class Battle {
       if (tr <= 0.01) { if (!(dryProps.length && dryProps.length === aliveProps.length)) chips.push(['bad', '失去动力']); }
       else if (tr < 0.7) chips.push(['warn', '动力受损 ' + Math.round(tr * 100) + '%']);
       if (Math.abs(p.roll) > 0.45) chips.push(['bad', '船体倾斜']);
+      if (p.grounded) chips.push(['warn', '搁浅 · 倒车脱浅 (S)']);
       if (p.pumpRate > 0) chips.push(['good', '排水泵工作']);
       // 航空设施提示（有战斗机方块时）
       if (p.blocks.some(b => b.alive && b.type === 'fighter')) {

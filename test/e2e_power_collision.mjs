@@ -1,4 +1,4 @@
-// v0.1.1 回归：
+// v0.1.2 回归：
 //  A. 螺旋桨堆叠受动力系统上限约束（涡轮总功率封顶；辅助动力；建造器统计/提示；运行时功率随涡轮损毁下降）
 //  B. 船只碰撞：不再穿模 + 撞击时按接触方块结构强度比拼决定损伤（强的一方损失更小）；同队只碰撞不扣血
 //  C. 甲板倾斜时舰载机贴合甲板平面运动（起飞滑跑/着舰滑跑姿态与位置跟随甲板纵倾/横倾）
@@ -43,9 +43,9 @@ try {
   const resA = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const { ShipData, fullStats, computeStats, powerThrustCap, PROP_AUX_THRUST, PROP_THRUST_PER_MW } = await import('./js/shipdata.js?v=0.1.1');
-    const { makeTemplate, autoDesignShip } = await import('./js/designs.js?v=0.1.1');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
+    const { ShipData, fullStats, computeStats, powerThrustCap, PROP_AUX_THRUST, PROP_THRUST_PER_MW } = await import('./js/shipdata.js?v=0.1.2');
+    const { makeTemplate, autoDesignShip } = await import('./js/designs.js?v=0.1.2');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
     const app = window.__app;
     const out = {};
 
@@ -150,10 +150,10 @@ try {
   const resB = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.1');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
-    const { makeTemplate } = await import('./js/designs.js?v=0.1.1');
+    const THREE = await import('./lib/three.module.js?v=0.1.2');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
+    const { makeTemplate } = await import('./js/designs.js?v=0.1.2');
     const app = window.__app;
     const out = {};
 
@@ -281,10 +281,10 @@ try {
   const resC = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.1');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
-    const { makeShip } = await import('./js/designs.js?v=0.1.1');
+    const THREE = await import('./lib/three.module.js?v=0.1.2');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
+    const { makeShip } = await import('./js/designs.js?v=0.1.2');
     const app = window.__app;
     const out = {};
 
@@ -435,10 +435,10 @@ try {
   const resD = await H.evaluate(async () => {
     const checks = [];
     const okc = (name, cond, detail) => checks.push({ name, ok: !!cond, detail: detail === undefined ? '' : (typeof detail === 'string' ? detail : JSON.stringify(detail)) });
-    const THREE = await import('./lib/three.module.js?v=0.1.1');
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.1');
-    const { Battle } = await import('./js/game.js?v=0.1.1');
-    const { makeShip, makeTemplate } = await import('./js/designs.js?v=0.1.1');
+    const THREE = await import('./lib/three.module.js?v=0.1.2');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
+    const { Battle } = await import('./js/game.js?v=0.1.2');
+    const { makeShip, makeTemplate } = await import('./js/designs.js?v=0.1.2');
     const app = window.__app;
     const out = {};
 
@@ -565,5 +565,5 @@ try {
   try { if (H) { await H.goto('about:blank').catch(() => { }); await H.close().catch(() => { }); } } catch (e) { }
   try { if (browser) await browser.close(); } catch (e) { }
 }
-console.log(`\n== v0.1.1 新功能: ${pass} 通过, ${fail} 失败 ==`);
+console.log(`\n== v0.1.2 新功能: ${pass} 通过, ${fail} 失败 ==`);
 process.exit(fail ? 1 : 0);

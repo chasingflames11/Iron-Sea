@@ -1,8 +1,8 @@
 // AI 舰长：感知（受雷达范围限制）、机动、炮击、鱼雷、导弹、损管
 import * as THREE from '../lib/three.module.js';
-import { rangeOf, damageOf, TT, TORPEDO_SPEED, ROCKET_SPEED } from './data.js?v=0.1.1';
-import { clamp, angDiff, waveHeight } from './naval.js?v=0.1.1';
-import { aimRotaryAt, launchMissile, muzzleSpeedOf, predictAimPoint, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.1';
+import { rangeOf, damageOf, TT, TORPEDO_SPEED, ROCKET_SPEED } from './data.js?v=0.1.2';
+import { clamp, angDiff, waveHeight } from './naval.js?v=0.1.2';
+import { aimRotaryAt, launchMissile, muzzleSpeedOf, predictAimPoint, rollAimBias, rollTorpLead, torpJitter, updateAAAuto } from './weaponsys.js?v=0.1.2';
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 // 所有 AI 战舰统一火控水平：不再随舰船等级提升（战列舰不会因为等级高而打得更准）
@@ -87,12 +87,16 @@ export function updateAI(game, ship, dt) {
       throttle = Math.min(throttle, 0.75);
     }
   }
-  // 岛屿避碰：前方有山体（或已搁浅）时立刻转向背离岛屿
+  // 岛屿避碰：前方有山体/浅滩（或已搁浅）时立刻转向背离岛屿；已搁浅则倒车脱浅
   if (game.islandHeightAt && game.islandNear) {
     const fh = ship.heading;
     const ahead = game.islandHeightAt(ship.x + Math.cos(fh) * 36, ship.z - Math.sin(fh) * 36);
     const probe2 = game.islandHeightAt(ship.x + Math.cos(fh) * 18, ship.z - Math.sin(fh) * 18);
-    if (ship.grounded || ahead > 0.3 || probe2 > 0.3) {
+    // 水深检查：吃水较深的船在浅滩外缘就会触底，提前转向
+    const draft = (ship.stats0 && ship.stats0.draft) || 2;
+    const bed = game.seabedAt ? game.seabedAt(ship.x + Math.cos(fh) * Math.min(40, 18 + draft * 4), ship.z - Math.sin(fh) * Math.min(40, 18 + draft * 4)) : -40;
+    const shallow = bed > -(draft + 1.2);
+    if (ship.grounded || ahead > 0.3 || probe2 > 0.3 || shallow) {
       let isl = game.islandNear(ship.x + Math.cos(fh) * 30, ship.z - Math.sin(fh) * 30) || game.islandNear(ship.x, ship.z);
       if (!isl && game.islands && game.islands.list.length) {
         let bd = 1e9;
@@ -101,7 +105,8 @@ export function updateAI(game, ship, dt) {
       if (isl) {
         const away = Math.atan2(-(ship.z - isl.cz), ship.x - isl.cx);
         ai.wantTurn = clamp(angDiff(ship.heading, away) * 2.2, -1, 1);
-        throttle = Math.min(throttle, 0.8);
+        // 已触底：倒车并打舵离开浅滩，而不是继续顶着海床前进
+        throttle = ship.grounded && game.time - (ship.groundedAt ?? -1e9) > 0.35 ? -0.7 : Math.min(throttle, 0.6);
       }
     }
   }

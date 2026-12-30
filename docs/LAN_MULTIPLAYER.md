@@ -76,7 +76,7 @@
 
 ### 3.1 大厅（保持原流程）
 
-`server.py` 的内存房间 / 长轮询信令（`/api/rooms`、`/join`、`/leave`、`/signal`、`/poll`）与旧版相同。房主浏览器与客机之间优先用 WebRTC DataChannel 走 `hello` / `room` / `pick` / `rdy` / `ship` / `back` 等大厅消息（v1.34 起支持 STUN/TURN 与强制/自动回退服务器 WebSocket 中继 `/ws/relay`；两种通道都只是大厅消息，均不影响战斗权威）。这部分源码与协议详见 [LEGACY_WEBRTC.md](LEGACY_WEBRTC.md) 的 §1~§2（该文基于 v1.29；v1.34 的中继/ICE 配置见 `server.py` 与 `js/main.js` 的 `hostStartRelay` / `guestStartRelay`）。
+`server.py` 的内存房间 / 长轮询信令（`/api/rooms`、`/join`、`/leave`、`/signal`、`/poll`）与旧版相同。房主浏览器与客机之间优先用 WebRTC DataChannel 走 `hello` / `room` / `pick` / `rdy` / `ship` / `back` 等大厅消息（当前版本支持 STUN/TURN 与强制/自动回退服务器 WebSocket 中继 `/ws/relay`；两种通道都只是大厅消息，均不影响战斗权威）。这部分源码与协议详见 [LEGACY_WEBRTC.md](LEGACY_WEBRTC.md) 的 §1~§2（该文基于 v0.1.2；中继/ICE 配置见 `server.py` 与 `js/main.js` 的 `hostStartRelay` / `guestStartRelay`）。
 
 ### 3.2 开局：房主浏览器只提交数据，不跑模拟
 
@@ -174,12 +174,12 @@ record.timer = setInterval(() => {
 
 ## 5. 兼容模式与测试
 
-- `python server.py --no-authority`：不启动 `authority.mjs`，`/api/ping` 的 `authority.ok=false`；`hostStartBattle` 回退旧版「房主浏览器 `NetHost` 权威 + WebRTC DataChannel / 服务器 WS 中继」流程。v1.34 给旧模式加上了默认 STUN/TURN 与 `/ws/relay`，因此已可用于公网（房主即服务器）。
+- `python server.py --no-authority`：不启动 `authority.mjs`，`/api/ping` 的 `authority.ok=false`；`hostStartBattle` 回退旧版「房主浏览器 `NetHost` 权威 + WebRTC DataChannel / 服务器 WS 中继」流程。当前版本的旧模式支持默认 STUN/TURN 与 `/ws/relay`，因此已可用于公网（房主即服务器）。
 - 服务器权威模式默认：`python server.py` 便自动启动 `authority.mjs`。若未 `npm install` 或没有 Node，控制台有警告并同样回退旧模式。
 - 自动化测试：
   - `test/e2e_authority.mjs`：双浏览器（房主 + 客机）经真实大厅进入对局 → 验证双方均为 `netMode:'guest'`、`serverAuth:true`、无 `NetHost`；房主与客机按 W 后另一端能看到对应舰前进；**关闭房主页面后，客机仍收到权威服务的继续模拟并最终显示胜利结算**，结算提示房间大厅已关闭。
-      - 旧联机回归脚本（`e2e_lan.mjs`、`e2e_net_rules.mjs`、`e2e_bigship.mjs`、`e2e_saves_origin.mjs`、`e2e_public.mjs`、`e2e_server_addr.mjs`、`e2e_v132.mjs`、`e2e_v133.mjs`）针对旧房主权威 / WebRTC / 中继路径，需用 `python server.py --no-authority` 启动。
-      - 上游 v1.34 内容回归 `e2e_v134.mjs`：武器规格、概率拦截、反应堆推进与建造器 UI（实测 32 项通过）。
+      - 旧联机回归脚本（`e2e_lan.mjs`、`e2e_net_rules.mjs`、`e2e_bigship.mjs`、`e2e_saves_origin.mjs`、`e2e_public.mjs`、`e2e_server_addr.mjs`、`e2e_propeller_tonnage.mjs`、`e2e_power_collision.mjs`）针对旧房主权威 / WebRTC / 中继路径，需用 `python server.py --no-authority` 启动。
+      - 内容回归 `e2e_weapons_specs.mjs`：武器规格、概率拦截、反应堆推进与建造器 UI（实测 32 项通过）。
   - 单机冒烟 `e2e.mjs` / `e2e_battle.mjs` 仍通过（ERRORS: 0）。
 
 ---

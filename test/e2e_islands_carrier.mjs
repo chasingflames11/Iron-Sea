@@ -1,4 +1,4 @@
-// v1.23 回归：岛屿遮挡 / 聚簇出生与开局标注 / 螺旋桨露出与动力损坏 / 水上方块<5 沉没 /
+// 回归：岛屿遮挡 / 聚簇出生与开局标注 / 螺旋桨露出与动力损坏 / 水上方块<5 沉没 /
 // 舰载机=弹药（升降平台刷新、第一人称、投弹/机枪/补充）/ 防空炮拦截战机 / 统一雷达与 AI 火控（不随等级）
 import puppeteer from 'puppeteer-core';
 const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -475,7 +475,7 @@ for (const c of res.checks) {
   c.ok ? pass++ : fail++;
 }
 if (res.out.error) { console.log('ERROR', res.out.error); fail++; }
-console.log(`\n== v0.1.1 功能回归: ${pass} 通过, ${fail} 失败, JS 错误 ${errs.length} ==`);
+console.log(`\n== v0.1.2 功能回归: ${pass} 通过, ${fail} 失败, JS 错误 ${errs.length} ==`);
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 await browser.close();
 process.exit(fail || errs.length ? 1 : 0);
