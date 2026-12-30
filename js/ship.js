@@ -1,10 +1,10 @@
 // 战斗中的军舰：方块级毁伤、真实浮力/进水/倾覆、动力、武器实时状态
 import * as THREE from '../lib/three.module.js';
-import { TT, blockSize, blockDims, blockStrength, blockWeight, ammoWeight, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.2';
-import { fullStats, computeStats, computePropulsion, propWeights, propUnderwater, powerThrustCap, PROP_TURN_PER_THRUST } from './shipdata.js?v=0.1.2';
-import { reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.2';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.2';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.2';
+import { TT, blockSize, blockDims, blockStrength, blockWeight, ammoWeight, defaultAmmo, blockModelRotY, blockDirVec, rotDirVec } from './data.js?v=0.1.3';
+import { fullStats, computeStats, computePropulsion, propWeights, propUnderwater, powerThrustCap, PROP_TURN_PER_THRUST, buildOccState } from './shipdata.js?v=0.1.3';
+import { reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.3';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.3';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.3';
 
 function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
 const STEEL_D = 7.85, SEA = 1.025;
@@ -50,7 +50,8 @@ export class Warship {
     this.grounded = false;      // 是否搁浅（龙骨触底）
     this.groundPen = 0;         // 龙骨压入海床的深度（m），用于把船体抬到海床上
     this.groundedAt = -1e9;     // 最近一次触底时间（AI 脱浅用）
-    this._occ = null;           // 海面遮挡掩码（未进水的空气舱格）
+    this._occ = null;           // 海面遮挡掩码（未进水的舰体格）
+    this._lostList = [];        // 破损格列表 [{x,y,z,k}]（掩码/进水判定用；已修复的条目通过 lostMap.has 过滤）
     this.build();
     this.game.scene.add(this.group);
   }
@@ -133,37 +134,76 @@ export class Warship {
     this.syncWorld(0);
   }
 
-  // ---------- 海面遮挡掩码：未进水的空气舱格不显示海面（进水的舱格才显示水）----------
+  // ---------- 海面遮挡掩码 ----------
+  // 舰体外形（方块格 + 空气舱格，逐列从船底填到舷缘高度）中「没有水」的格 → 海面着色器丢弃片元：
+  //  * 低于水面但未进水的舱室/甲板上挖出的朝上开口凹槽/被炸出的干洞，都不会透出海面；
+  //  * 只有真正进水的格（已灌水的空气舱格、没入水线以下的破损格）才解除遮挡、显示水。
   _initOcc(st) {
-    const Lx = Math.max(1, st.maxX - st.minX), Ly = Math.max(1, st.maxY - st.minY), Lz = Math.max(1, st.maxZ - st.minZ);
-    this._occ = {
-      Lx, Ly, Lz, minX: st.minX, minY: st.minY, minZ: st.minZ,
-      ox: st.com.x - st.minX, oy: st.com.y - st.minY, oz: st.com.z - st.minZ,
-      rows: new Uint8Array(Lx * Ly * Lz),
-      dirty: true, sig: -1, any: false, slotX: -1, slotY: -1, slotW: 0,
-    };
+    const occ = buildOccState(st, this.blocks);
+    occ.orig = occ.rows.slice(); // 原始遮挡：只含「未进水的空腔」（封闭空气舱 + 甲板凹槽/竖井），
+    this._occ = occ;             // 实心方块格与结构破损格从不遮挡海面（见 shipdata.buildOccState）
     this._occSync(true);
+  }
+  // 把一个格登记为“原始舰体外形”的一部分
+  // 运行时新增方块把原本的空腔格变成实心格 → 取消该格的遮挡（方块自身即可挡住海面）
+  _occMark(cell) {
+    const occ = this._occ; if (!occ) return;
+    const ix = cell[0] - occ.minX, iy = cell[1] - occ.minY, iz = cell[2] - occ.minZ;
+    if (ix < 0 || ix >= occ.Lx || iy < 0 || iy >= occ.Ly || iz < 0 || iz >= occ.Lz) return;
+    occ.orig[(iy * occ.Lz + iz) * occ.Lx + ix] = 0;
   }
   _occSync(force) {
     const occ = this._occ; if (!occ) return;
-    let sig = 0;
-    for (const c of this.airComps) sig += Math.round(c.flooded * 2);
+    // 只按「已进水的封闭空气舱」与「被水盖过的甲板凹槽/挖洞」重建遮挡：
+    //  * 进水的舱室整舱解除遮挡，让舱内海面（= 舱内水面）与外部海面连成同一张连续水面；
+    //  * 未进水的舱室保持遮挡（干舱不透海面）；
+    //  * 实心格与破损格从不逐格遮挡/解除——海面在船体处保持连续，没入水下的部分自然被水盖住；
+    //  * 甲板凹槽/刻意挖的洞（occ.recess）：船完好漂浮时保持“干槽”（浪峰越过槽底也不冒海水）；
+    //    一旦船在进水/受创/下沉、且该槽底已被当前水面盖过，就解除遮挡——船被炸断或沉没后，
+    //    原来的洞会被海水自然淹没，而不是一直干着。
+    const sinking = this.sinking || this.status === 'sinking';
+    const guestFlood = this.isGuest ? (this._netFlood || 0) : 0;
+    let wetCells = 0;
+    for (const c of this.airComps) {
+      const flooded = this.isGuest ? guestFlood : (c.flooded || 0);
+      if (sinking || flooded > 0.02) wetCells += c.cells.length;
+    }
+    // 凹槽/挖洞解除条件：船已不再完好（沉没 / 受创丢了方块 / 已有进水），且槽底低于当前局部水面（含横倾/纵倾）。
+    //  * 完好的船即使设计水线贴着槽底也保持遮住（浪面波动不会让槽里闪出海面）；
+    //  * 船体被炸开（哪怕破口在水线以上、暂时还没进水）后，敞开的洞直通舱内，应和舱内一样被海面灌满，
+    //    不再一直是“干洞”——这是用户反馈的“前面炸掉后挖的洞仍没被水淹没”的根因。
+    const damaged = sinking || this.status !== 'ok' || this.extraCells > 0.05 || guestFlood > 0.02 || this.lostCells > 0;
+    const rec = occ.recess || [];
+    let recMask = '';
+    for (let i = 0; i < rec.length; i++) {
+      const r = rec[i];
+      recMask += (sinking || (damaged && this._localWaterY(r.gx, r.gz) > r.floor + 0.02)) ? '1' : '0';
+    }
+    const sig = wetCells + '|' + (sinking ? 1 : 0) + '|' + (damaged ? 1 : 0) + '|' + recMask;
     if (!force && sig === occ.sig) return;
     occ.sig = sig;
-    const { Lx, Ly, Lz, minX, minY, minZ, rows } = occ;
-    rows.fill(0);
-    let any = false;
+    const { Lx, Ly, Lz, minX, minY, minZ, rows, orig } = occ;
+    for (let i = 0; i < rows.length; i++) rows[i] = orig[i] ? 255 : 0;
+    // 已进水的空气舱格：整舱解除遮挡，海面与外部连成同一张连续水面（舱内水面 = 海面，不再另行绘制）
     for (const c of this.airComps) {
-      let rem = c.flooded || 0;
-      for (const cell of c.cellsByY) {
-        if (rem >= 0.5) { rem -= 1; continue; } // 该格已被水灌满 → 允许海面显示（舱内可见水）
-        rem = 0;
+      const flooded = this.isGuest ? guestFlood : (c.flooded || 0);
+      if (!(sinking || flooded > 0.02)) continue;
+      for (const cell of c.cells) {
         const ix = cell[0] - minX, iy = cell[1] - minY, iz = cell[2] - minZ;
         if (ix < 0 || ix >= Lx || iy < 0 || iy >= Ly || iz < 0 || iz >= Lz) continue;
-        rows[(iy * Lz + iz) * Lx + ix] = 255;
-        any = true;
+        rows[(iy * Lz + iz) * Lx + ix] = 0;
       }
     }
+    // 被水盖过的凹槽/挖洞格：解除遮挡，海面灌进洞里
+    for (let i = 0; i < rec.length; i++) {
+      if (recMask.charCodeAt(i) !== 49) continue; // '1'
+      const r = rec[i];
+      const gy = r.iy;
+      if (r.ix < 0 || r.ix >= Lx || gy < 0 || gy >= Ly || r.iz < 0 || r.iz >= Lz) continue;
+      rows[(gy * Lz + r.iz) * Lx + r.ix] = 0;
+    }
+    let any = false;
+    for (let i = 0; i < rows.length; i++) if (rows[i]) { any = true; break; }
     occ.any = any;
     occ.dirty = true;
   }
@@ -320,6 +360,7 @@ export class Warship {
     // 螺旋桨初始浸没状态：必须完全在水下才有动力（运行时每步会按实际横倾/纵倾/下沉重新判定）
     wb.wet = b.type === 'propeller' ? propUnderwater(wb, this.stats0.waterlineY) : true;
     this.totalThrustW += pw.thrust; this.totalTurnW += pw.turn;
+    if (this._occ) { for (const c of wb.cells) this._occMark(c); this._occ.sig = ''; } // 运行时新增方块也纳入舰体外形
     return wb;
   }
 
@@ -662,12 +703,17 @@ export class Warship {
     if (!b.isNew) {
       this.lostCells += 1;
       if (!this.lostMap) this.lostMap = new Map();
-      for (const c of b.cells) this.lostMap.set(c[0] + ',' + c[1] + ',' + c[2], 1);
+      for (const c of b.cells) {
+        const ck = c[0] + ',' + c[1] + ',' + c[2];
+        if (!this.lostMap.has(ck)) { this.lostMap.set(ck, 1); if (this._lostList) this._lostList.push({ x: c[0], y: c[1], z: c[2], k: ck }); }
+      }
     }
     // 进水：只有破口位于「当前局部水面」以下才会进水（计入进水下沉与横倾/纵倾）：
     // 甲板/水线以上开洞保持气密，不进水；船体倾斜或继续下沉使破口没入水中后才开始灌水
+    const underCells = [];
     for (const c of b.cells) {
       const underWl = c[1] + 0.5 < this._localWaterY(c[0] + 0.5, c[2] + 0.5);
+      if (underWl) underCells.push(c);
       // 空心船体：被毁格若紧贴封闭空气舱室，就在该舱室上开了破口 → 只标记舱室进水
       // （灌水速率按破口面积/水头由 step() 的舱室进水逻辑计算；水线以上的破口暂不进，随下沉/倾斜淹没后才开始灌）
       let hitAir = false;
@@ -683,7 +729,8 @@ export class Warship {
           const key = ck + '#' + comp.idx;
           if (!comp._openKeys.has(key)) {
             comp._openKeys.add(key);
-            comp.openings.push({ x: c[0] + 0.5, y: c[1] + 0.5, z: c[2] + 0.5, key });
+            // dx/dy/dz：由破口格指向相邻空气舱格的方向（= 进水射流方向），供进水动效使用
+            comp.openings.push({ x: c[0] + 0.5, y: c[1] + 0.5, z: c[2] + 0.5, key, dx: nx - c[0], dy: ny - c[1], dz: nz - c[2] });
             comp.breached = true;
           }
         }
@@ -741,6 +788,8 @@ export class Warship {
       else if (b.type === 'boiler') chain(0.3, 'boiler', 150, 1.8);
       else if ((b.type === 'vls' || b.type === 'sam' || b.type === 'torpedo' || b.type === 'ciws') && Math.random() < 0.28) chain(0.25 + Math.random() * 0.25, b.type, 140, 1.5);
     }
+    // 进水动效：水线以下破口被击穿瞬间的喷溅/水花（音效跟随 opts.silent 节流）
+    if (underCells.length && this.game && this.game.floodFX) this.game.floodFX.onBreach(this, b, underCells, opts);
   }
 
   // 当前仍高出水面的存活方块数（水线 = 初始水线 + 进水下沉量）
@@ -1069,6 +1118,7 @@ export class Warship {
   // 浮力/姿态每帧视觉更新
   update(dt, time) {
     if (this.batch && this.batch.dirty) this.batch.flush();
+    this._occSync(false); // 沉没阶段 step() 不再推进，但海面遮挡仍要随进水/沉没状态刷新
     if (this.status === 'dead') {
       // 沉没后继续下降
       this.group.position.y -= dt * 2;
@@ -1179,6 +1229,10 @@ export class Warship {
       if (b.local && b.local.parent) b.local.parent.remove(b.local);
       else if (!b.local && this.batch) this.batch.remove(b.id);
       if (this.cellMap) for (const c of b.cells) this.cellMap.delete(c[0] + ',' + c[1] + ',' + c[2]);
+      // 客机同步破损格 → 海面遮挡掩码（破口进水处才显示水）
+      if (!this.lostMap) this.lostMap = new Map();
+      for (const c of b.cells) { const ck = c[0] + ',' + c[1] + ',' + c[2]; if (!this.lostMap.has(ck)) { this.lostMap.set(ck, 1); this._lostList.push({ x: c[0], y: c[1], z: c[2], k: ck }); } }
+      if (this._occ) this._occ.sig = '';
       return;
     }
     if (TT[b.type].cat === 'structure') {
@@ -1193,6 +1247,8 @@ export class Warship {
     }
     b.alive = true; b.hp = b.maxHp; b.cd = 0;
     if (this.cellMap) for (const c of b.cells) this.cellMap.set(c[0] + ',' + c[1] + ',' + c[2], b);
+    if (this.lostMap) for (const c of b.cells) this.lostMap.delete(c[0] + ',' + c[1] + ',' + c[2]);
+    if (this._occ) this._occ.sig = '';
   }
   dispose() { if (this.batch) this.batch.dispose(); this.group.parent?.remove(this.group); }
 }

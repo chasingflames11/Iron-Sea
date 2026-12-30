@@ -76,7 +76,7 @@
 
 ### 3.1 大厅（保持原流程）
 
-`server.py` 的内存房间 / 长轮询信令（`/api/rooms`、`/join`、`/leave`、`/signal`、`/poll`）与旧版相同。房主浏览器与客机之间优先用 WebRTC DataChannel 走 `hello` / `room` / `pick` / `rdy` / `ship` / `back` 等大厅消息（当前版本支持 STUN/TURN 与强制/自动回退服务器 WebSocket 中继 `/ws/relay`；两种通道都只是大厅消息，均不影响战斗权威）。这部分源码与协议详见 [LEGACY_WEBRTC.md](LEGACY_WEBRTC.md) 的 §1~§2（该文基于 v0.1.2；中继/ICE 配置见 `server.py` 与 `js/main.js` 的 `hostStartRelay` / `guestStartRelay`）。
+`server.py` 的内存房间 / 长轮询信令（`/api/rooms`、`/join`、`/leave`、`/signal`、`/poll`）与旧版相同。房主浏览器与客机之间优先用 WebRTC DataChannel 走 `hello` / `room` / `pick` / `rdy` / `ship` / `back` 等大厅消息（当前版本支持 STUN/TURN 与强制/自动回退服务器 WebSocket 中继 `/ws/relay`；两种通道都只是大厅消息，均不影响战斗权威）。这部分源码与协议详见 [LEGACY_WEBRTC.md](LEGACY_WEBRTC.md) 的 §1~§2（该文基于 v0.1.3；中继/ICE 配置见 `server.py` 与 `js/main.js` 的 `hostStartRelay` / `guestStartRelay`）。
 
 ### 3.2 开局：房主浏览器只提交数据，不跑模拟
 

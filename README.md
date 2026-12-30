@@ -10,7 +10,7 @@
 
 本项目以 **AGPL-3.0** 开源，欢迎 Star、Issue 与 PR。
 
-- **当前版本**：v0.1.2（`index.html`、`js/main.js` 与 HUD 中显示的版本号）
+- **当前版本**：v0.1.3（`index.html`、`js/main.js` 与 HUD 中显示的版本号）
 - **技术栈**：原生 ES Module（无打包、无构建步骤）+ 本地化的 Three.js r188 + Python 3 标准库联机网关 + Node.js 权威战斗服务（`authority.mjs`）
 - **联机**：**服务器权威**：60 Hz 战斗模拟运行在部署联机网关的机器上（`authority.mjs`，WebSocket 下发 20 Hz 快照）；所有玩家（包括房主）的浏览器只发送输入并插值渲染。最多 8 人、2~6 支队伍
 - **运行依赖**：浏览器端零依赖；单机/静态服务只需 Python 3；联机对战需要网关机器上的 Node.js 18+ 与 `npm install`（只依赖 `ws`）
@@ -22,7 +22,7 @@
 | --- | --- |
 | ![船坞](docs/screenshots/builder.png) | ![战斗画面](docs/screenshots/battle.png) |
 
-> 头图（主菜单，含中文名「钢铁怒海」）与以上截图均由当前 v0.1.2 源码实机截取；`test/shots/` 中的其他历史测试截图不入库。
+> 头图（主菜单，含中文名「钢铁怒海」）与以上截图均由当前 v0.1.3 源码实机截取；`test/shots/` 中的其他历史测试截图不入库。
 
 ## 目录
 
@@ -88,11 +88,13 @@
 
 > 联机原理、消息格式与数据流的完整分析见 **[docs/LAN_MULTIPLAYER.md](docs/LAN_MULTIPLAYER.md)**。
 
-## v0.1.2 更新
+## v0.1.3 更新
 
-- **游戏核心升级**：同步最新版核心文件 —— 新增岛屿周边浅滩与海床地形、战舰搁浅 / 倒车脱浅 / 触底损伤，更新海面与岛屿渲染、AI 与建造器侧视图等
-- **延续之前版本的内容**：武器轻型 / 标准 / 重型规格与概率拦截、反应堆推进功率与动力上限、舰船实体碰撞与结构完整性、甲板倾斜适配、螺旋桨浸没判定、STUN/TURN 与 `/ws/relay` 中继、邀请链接、房间吨位限制、自适应插值等
-- **版本清理**：移除源码 / 文档 / 测试中遗留的旧版本号，按功能重命名带版本号的测试脚本；版本统一为 `v0.1.2`，模块缓存参数 `?v=0.1.2`
+- **进水视觉动效**：新增 `floodfx.js` —— 破口射流、水线翻涌泡沫、舱内翻涌水体、沉没瀑布与气泡、进水音效电平；程序化贴图 + 对象池，由 `Battle.updateVisual` 驱动
+- **海面遮挡修复**：只遮未进水的空腔，进水舱整舱解除遮挡；水面粒子 / 泡沫按浪高淡出并贴合浪面；甲板凹槽 / 刻意挖的洞在进水下沉后被海水淹没；船体被炸开（即使破口在水线以上、尚未进水）时敞开的洞也会被海水灌满
+- **核心模块更新**：`index.html`、`game.js`、`main.js`、`net.js`、`ship.js`、`shipdata.js`、`naval.js`、`air.js`、`ai.js`、`autofire.js`、`builder.js`、`data.js`、`designs.js`、`models.js`、`store.js`、`weapons.js`、`weaponsys.js` 同步最新内容；新增 `floodfx.js` 及对应回归测试
+- **延续之前版本的内容**：浅滩 / 海床与搁浅脱浅、武器轻型 / 标准 / 重型规格与概率拦截、反应堆推进功率与动力上限、舰船实体碰撞与结构完整性、甲板倾斜适配、螺旋桨浸没判定、STUN/TURN 与 `/ws/relay` 中继、邀请链接、房间吨位限制、自适应插值等
+- **版本清理**：移除源码 / 文档 / 测试（含正则与默认缓存参数）中遗留的旧版本号，按功能重命名带版本号的测试脚本；版本统一为 `v0.1.3`，模块缓存参数 `?v=0.1.3`
 - **保留的自定义修改**：Iron Sea 品牌、AGPL-3.0 开源与「服务器权威联机」（`authority.mjs`，房主退出对局继续）
 
 ## 快速开始
@@ -233,8 +235,8 @@ boat/boat/                         ← 项目根目录（git 仓库根）
 
 ### 运行方式
 
-- 纯静态前端：`index.html` 加载 `css/style.css?v=0.1.2` 与 `js/main.js?v=0.1.2`，JS 全部用原生 ES Module 相互 import，**没有打包、转译或构建步骤**。
-- 模块之间用 `?v=0.1.2` 查询串做缓存刷新（与版本号同步）；`server.py` 返回 `Cache-Control: no-store`。
+- 纯静态前端：`index.html` 加载 `css/style.css?v=0.1.3` 与 `js/main.js?v=0.1.3`，JS 全部用原生 ES Module 相互 import，**没有打包、转译或构建步骤**。
+- 模块之间用 `?v=0.1.3` 查询串做缓存刷新（与版本号同步）；`server.py` 返回 `Cache-Control: no-store`。
 - `window.__app` 暴露了应用对象（`updateMenu`、`startBattle`、`battle` 等），测试脚本依赖它。
 - 联机对战（默认）：网关机器上的 `authority.mjs` 直接 import 同一份 `game.js` / `ship.js` / `weapons.js` / `air.js` 等模拟模块，在 Node.js 里以 **`headless: true`** 模式运行 `Battle`：跳过 WebGLRenderer、HUD、输入监听和相机，只保留场景图与物理模拟；`NetHost` 以固定 60 Hz 驱动 `fixedUpdate`，20 Hz 通过 WebSocket 下发快照。浏览器端（含房主）使用 `net.role = 'guest'` + `WsSession` + `NetGuest`，不跑 `fixedUpdate`。
 - 旧版兼容模式（`--no-authority`）：房主浏览器跑 `NetHost` 权威模拟，客机经 WebRTC DataChannel（STUN/TURN 可穿透 NAT）连接房主；直连失败时自动改走 `server.py` 自带的 WebSocket 中继 `/ws/relay`，也可强制中继。
@@ -321,6 +323,9 @@ node e2e.mjs                   # 冒烟：打开菜单 / 进入船坞并截图�
 node e2e_full.mjs              # 端到端全流程：船坞、第一人称武器、战术界面、暂停、结算
 node e2e_authority.mjs         # 服务器权威联机端到端：双浏览器经 authority.mjs 对战；房主退出对局继续并结算
 node e2e_weapons_specs.mjs     # 内容回归（武器规格、概率拦截、反应堆推进、建造器 UI 等）
+node e2e_floodfx.mjs           # 进水视觉动效回归（破口射流、泡沫、沉没水体、音效电平）
+node e2e_occmask.mjs           # 海面遮挡掩码回归
+node e2e_recess_flood.mjs      # 甲板凹槽 / 破口进水遮挡回归
 node e2e_lan.mjs               # 旧版 WebRTC 房主权威联机端到端（需 python server.py --no-authority）
 node sim.mjs                   # 无渲染手动步进 150 秒多舰交火模拟
 ```
@@ -352,7 +357,7 @@ node sim.mjs                   # 无渲染手动步进 150 秒多舰交火模拟
 
 ## 已知事项
 
-- 版本号 `v0.1.2` 同时出现在 `index.html`、`js/main.js`（`app.version`）与 HUD 中；所有模块的 import 使用 `?v=0.1.2`，升级版本时需一并修改。
+- 版本号 `v0.1.3` 同时出现在 `index.html`、`js/main.js`（`app.version`）与 HUD 中；所有模块的 import 使用 `?v=0.1.3`，升级版本时需一并修改。
 - 外层目录 `boat/boat/` 比项目根多嵌套了一层；`test/test/shots/` 里是早先运行时留下的重复截图。
 - 英文名统一为 **Iron Sea**（中文名仍为「钢铁怒海」）。联机探活 `/api/ping` 的 `app` 字段为 `iron-sea-signal`；存档导出文件的 `app` 字段为 `iron-sea-saves`（导入时不校验该字段）。
 - **联机默认是服务器权威**：战斗模拟在网关机器上的 Node.js 服务 `authority.mjs` 里运行，通过 WebSocket（默认 8766/tcp）同步；大厅/选边/准备/再来一局仍由房主浏览器经 WebRTC DataChannel 管理。公网部署需开放 8765/tcp 与 8766/tcp；如使用 HTTPS 反向代理，请用 `AUTHORITY_PUBLIC_URL` 指定外部可访问的权威服务地址并相应配置 TLS/`wss://`。

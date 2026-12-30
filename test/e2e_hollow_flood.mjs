@@ -1,6 +1,12 @@
 // 回归测试：空心船体的隔舱进水——击穿哪个舱室只灌哪个舱室；下沉/倾斜让水线上方破口没入后渐进进水；全部空气舱灌满才沉没
 import puppeteer from 'puppeteer-core';
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+import fs from 'fs';
+const CHROME = process.env.CHROME_PATH || [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  process.env.LOCALAPPDATA ? process.env.LOCALAPPDATA + '/Google/Chrome/Application/chrome.exe' : '',
+  'C:/Users/王钿/AppData/Local/Google/Chrome/Application/chrome.exe',
+].find(p => p && fs.existsSync(p));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -16,7 +22,7 @@ await page.setViewport({ width: 1280, height: 760 });
 const errs = [];
 page.on('pageerror', e => { errs.push(e.message); console.log('[pageerror]', e.message); });
 page.on('console', m => { if (m.type() === 'error') console.log('[cerr]', m.text().slice(0, 200)); });
-await page.goto('http://127.0.0.1:8765/index.html', { waitUntil: 'load' });
+await page.goto((process.env.BASE || 'http://127.0.0.1:8765') + '/index.html', { waitUntil: 'load' });
 await sleep(900);
 
 const res = await page.evaluate(async () => {

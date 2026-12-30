@@ -1,10 +1,10 @@
 // 船坞：方块搭建、实时性能预测、模板/模板参数、保存
 import * as THREE from '../lib/three.module.js';
-import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.2';
-import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST } from './shipdata.js?v=0.1.2';
-import { buildBlock, BlockBatch } from './models.js?v=0.1.2';
-import { createOcean, createSky } from './naval.js?v=0.1.2';
-import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.2';
+import { TT, TYPE_KEYS, STRUCTURE_KEYS, WEAPON_KEYS, POWER_KEYS, AVIATION_KEYS, AMMO_KEYS, blockSize, blockDims, blockWeight, blockStrength, defaultParams, defaultAmmo, ammoWeight, ammoName, paramExtraWeight, blockFacing, rangeOf, fireRate, damageOf, blastOf, blockBaseWeight, isOrientable, normDir, defaultDir, blockModelRotY, DIR_NAMES, DIR_SHORT, hasSpec, specOf, specLabel, interceptChance, SPEC_LABELS, reactorPowerMW, reactorOutputFactor } from './data.js?v=0.1.3';
+import { ShipData, fullStats, computePropulsion, blockAmmoWeight, cellsOf, propWeights, PROP_THRUST_PER_MW, PROP_AUX_THRUST, buildOccState } from './shipdata.js?v=0.1.3';
+import { buildBlock, BlockBatch } from './models.js?v=0.1.3';
+import { createOcean, createSky } from './naval.js?v=0.1.3';
+import { PLAYER_TEMPLATES, makeTemplate, autoDesignShip, AI_NAMES, TIERS } from './designs.js?v=0.1.3';
 
 const $ = id => document.getElementById(id);
 const hex = c => '#' + c.toString(16).padStart(6, '0');
@@ -132,7 +132,7 @@ export class Builder {
     if (this._dirty && now - this._dirtyAt > 70) { this._dirty = false; this.afterChange(true, true); }
     this.updateCamera(dt);
     this.batch.flush();
-    this.ocean.update(this.camera.position, this.time);
+    this.ocean.update(this.camera.position, this.time, this._oceanShips);
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
     requestAnimationFrame(this.loop);
@@ -213,6 +213,14 @@ export class Builder {
     this.sd.touch();
     const st = fullStats(this.sd);
     this.stats = st;
+    // 船坞预览也要挡住船体内/凹槽里的海面：用与战斗一致的海面遮挡掩码
+    if (this.ocean) {
+      if (st.count > 0) {
+        const occ = buildOccState(st, this.sd.blocks);
+        occ.ox = -st.minX; occ.oy = -st.minY; occ.oz = -st.minZ; // 船坞里方块直接用网格坐标摆在 shipRoot 下 → 局部坐标即网格坐标
+        this._oceanShips = [{ _occ: occ, body: this.shipRoot, x: (st.minX + st.maxX) / 2, z: (st.minZ + st.maxZ) / 2 }];
+      } else this._oceanShips = [];
+    }
     this.updateStatsUI(st);
     this.drawDiagrams(st);
     if (!keepGhost) this.updateGhost();

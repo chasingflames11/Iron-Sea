@@ -475,7 +475,7 @@ for (const c of res.checks) {
   c.ok ? pass++ : fail++;
 }
 if (res.out.error) { console.log('ERROR', res.out.error); fail++; }
-console.log(`\n== v0.1.2 功能回归: ${pass} 通过, ${fail} 失败, JS 错误 ${errs.length} ==`);
+console.log(`\n== 功能回归: ${pass} 通过, ${fail} 失败, JS 错误 ${errs.length} ==`);
 if (errs.length) console.log(errs.slice(0, 5).join('\n'));
 await browser.close();
 process.exit(fail || errs.length ? 1 : 0);

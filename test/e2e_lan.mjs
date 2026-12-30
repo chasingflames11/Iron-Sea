@@ -1,4 +1,4 @@
-// 多人多队联机端到端测试（boat v0.1.2）
+// 多人多队联机端到端测试（Iron Sea）
 // 3 个独立浏览器（房主 + 2 名客机）经 server.py 的房间列表 / 4 位房间码加入 → 显式房间大厅（选边 / 换船 / 准备 / 自动分队）
 // → 3 队混战（N 舰生成、阵位、快照同步、禁自动攻击、多客机输入互不干扰、手动开火广播、损管、观战、多队结算）
 // → 同一房间再来一局（沿用连接与战舰）→ 返回房间大厅 → 离开房间；
@@ -37,8 +37,8 @@ async function newPage(browser, tag) {
 // 轻量测试舰（10×5：2 门 127mm 舰炮 + 1 座近防炮）；给出 saveName 时另存一艘多 1 门舰炮的船坞存档战舰
 async function setTestShip(page, saveName) {
   return page.evaluate(async (saveName) => {
-    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.2');
-    const store = await import('./js/store.js?v=0.1.2');
+    const { ShipData, fullStats } = await import('./js/shipdata.js?v=0.1.3');
+    const store = await import('./js/store.js?v=0.1.3');
     const gunAmmo = s => s.blocks.filter(x => x.type === 'gun').reduce((n, x) => n + (x.ammo.gun || 0), 0);
     const build = () => {
       const sd = new ShipData();

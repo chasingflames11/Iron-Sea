@@ -1,4 +1,4 @@
-// 服务器权威战斗端到端测试（v0.1.2）：
+// 服务器权威战斗端到端测试（v0.1.3）：
 // 网关机器上的 authority.mjs 负责战斗模拟，房主浏览器不参与计算；房主中途离开对局照常继续并正常结算。
 // 运行前先 `python server.py`（默认会自动启动 authority）。在 test/ 目录执行：node e2e_authority.mjs
 import puppeteer from 'puppeteer-core';

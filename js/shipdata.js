@@ -1,5 +1,5 @@
 // 船只数据：方块列表 -> 网格、吃水、浮力、重心、推进等
-import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.2';
+import { TT, WATER, blockSize, blockDims, blockWeight, defaultParams, defaultAmmo, ammoWeight, normDir, defaultDir, reactorPowerMW } from './data.js?v=0.1.3';
 
 export function k(x, y, z) { return x + ',' + y + ',' + z; }
 
@@ -372,6 +372,116 @@ export function fullStats(sd) {
   const st = computeStats(sd);
   computePropulsion(sd, st);
   return st;
+}
+
+// 海面遮挡掩码：给海面着色器用的「未进水空腔」图（1 = 该格丢弃海面片元，0 = 正常绘制海面）
+// 设计要点（重做，避免“水下船体被海面挖洞透视”）：
+//  - 只遮挡「空腔」：实心方块格从不遮挡（方块自身就会挡住海面片元；若连实心格也丢弃海面，
+//    船体一旦倾斜/下沉，海面平面切过上层建筑时就会按格子被挖出锯齿状破洞，把水下残骸一片片漏出来）；
+//  - 结构破损格也从不遮挡：破口处本来就应该看到水（水线处的海面自然从破口里透出来）；
+//  - 封闭空气舱：未进水时遮挡（干舱里不透海面），进水后由 Warship._occSync 整舱解除遮挡；
+//  - 甲板凹槽/竖井（轮廓内部、低于甲板基准高度的朝天空腔）：健康漂浮时遮挡，避免水线越过槽底时槽里冒出海水；
+//    这些格单独登记在 occ.recess，船体进水/受创/沉没后由 _occSync 在槽底被水面盖过时解除遮挡（见 ship.js）。
+export function buildOccState(st, blocks) {
+  const Lx = Math.max(1, st.maxX - st.minX), Ly = Math.max(1, st.maxY - st.minY), Lz = Math.max(1, st.maxZ - st.minZ);
+  const rows = new Uint8Array(Lx * Ly * Lz);
+  const solid = new Uint8Array(Lx * Ly * Lz); // 1 = 有方块占据的实心格
+  const top = new Int16Array(Lx * Lz); // 每列最高实心格顶面（格索引 + 1）
+  const air = new Uint8Array(Lx * Lz); // 该列含封闭空气格
+  for (const b of blocks) {
+    const cells = b.cells || cellsOf(b.type, b.x, b.y, b.z, b.dir || 0);
+    for (const c of cells) {
+      const ix = c[0] - st.minX, iy = c[1] - st.minY, iz = c[2] - st.minZ;
+      if (ix < 0 || ix >= Lx || iy < 0 || iy >= Ly || iz < 0 || iz >= Lz) continue;
+      const kk = iz * Lx + ix;
+      if (iy + 1 > top[kk]) top[kk] = iy + 1;
+      solid[(iy * Lz + iz) * Lx + ix] = 1;
+    }
+  }
+  const comps = st.airComps || [];
+  for (const comp of comps) for (const cell of comp.cells) {
+    const ix = cell[0] - st.minX, iz = cell[2] - st.minZ;
+    if (ix >= 0 && ix < Lx && iz >= 0 && iz < Lz) air[iz * Lx + ix] = 1;
+  }
+  const N = Lx * Lz;
+  // 舰体平面轮廓：有方块的列、含封闭空气格的列，以及被它们 2D 包围的空列（如挖穿船底的通孔/竖井）。
+  // 空列若能在 2D 上直接连到轮廓外（侧面敞口），则不纳入轮廓。
+  const foot = new Uint8Array(N);
+  for (let k = 0; k < N; k++) if (top[k] > 0 || air[k] === 1) foot[k] = 1;
+  {
+    const reach = new Uint8Array(N);
+    const q = [];
+    const seed = (k) => { if (!foot[k] && !reach[k]) { reach[k] = 1; q.push(k); } };
+    for (let ix = 0; ix < Lx; ix++) { seed(ix); seed((Lz - 1) * Lx + ix); }
+    for (let iz = 0; iz < Lz; iz++) { seed(iz * Lx); seed(iz * Lx + Lx - 1); }
+    for (let qi = 0; qi < q.length; qi++) {
+      const k = q[qi], ix = k % Lx, iz = (k - ix) / Lx;
+      if (ix > 0) seed(k - 1);
+      if (ix < Lx - 1) seed(k + 1);
+      if (iz > 0) seed(k - Lx);
+      if (iz < Lz - 1) seed(k + Lx);
+    }
+    for (let k = 0; k < N; k++) if (!foot[k] && !reach[k]) foot[k] = 1; // 轮廓内部的空列
+  }
+  // 甲板基准高度：轮廓内部各列顶面高度的众数（主甲板覆盖的内部列最多；不算最外圈舷缘列，
+  // 否则「舷边/某段舷墙比甲板低一格」的船众数会被拉低；内部为空才回退全体列）。
+  // 甲板挖出的凹槽/竖井（轮廓内部列）一律遮到甲板基准高度，避免水线在槽底附近时槽里透出海面。
+  const bnd = new Uint8Array(N);
+  for (let iz = 0; iz < Lz; iz++) for (let ix = 0; ix < Lx; ix++) {
+    const k = iz * Lx + ix;
+    if (!foot[k] || ix === 0 || ix === Lx - 1 || iz === 0 || iz === Lz - 1 ||
+      !foot[k - 1] || !foot[k + 1] || !foot[k - Lx] || !foot[k + Lx]) bnd[k] = 1;
+  }
+  let deckRel = 0;
+  for (const inner of [true, false]) {
+    const hist = new Map();
+    for (let k = 0; k < N; k++) if (foot[k] && (inner ? !bnd[k] : true)) hist.set(top[k], (hist.get(top[k]) || 0) + 1);
+    if (!hist.size) continue;
+    let best = -1;
+    for (const [t, n] of hist) if (n > best || (n === best && t > deckRel)) { best = n; deckRel = t; }
+    break;
+  }
+  // 只遮挡「朝天空腔」：轮廓内部、甲板基准以下、从该列自身的顶面往上到甲板基准之间的空槽（甲板凹槽/竖井）。
+  // 实心格不遮挡（方块自己挡海面）；列顶面以下的空腔交给空气舱规则（封闭空气舱由下方单独写入）；
+  // 上层建筑/桅杆/甲板以上的架空处（列顶面以上到 rim 的空格）是开放空气，不遮挡——否则船体倾斜/下沉时
+  // 海面平面切过这些格子会出现按格挖洞的“切片”痕迹。
+  // 甲板凹槽/竖井（轮廓内部、低于甲板基准高度的朝天空腔）：健康漂浮时遮挡，避免浪峰越过槽底时槽里冒出海水；
+  // 这些格子单独登记在 occ.recess 中，由 Warship._occSync 在船体进水/受创/下沉、水面盖过槽底后解除遮挡
+  // （否则船被炸断/沉没后，原来挖的洞会一直“干”着、不被海水淹没）。
+  const recess = [];
+  for (let iz = 0; iz < Lz; iz++) for (let ix = 0; ix < Lx; ix++) {
+    const kk = iz * Lx + ix;
+    if (!foot[kk]) continue;
+    if (bnd[kk]) continue; // 只有轮廓内部列才可能有凹槽/竖井
+    const lim = Math.min(Ly, deckRel);
+    if (top[kk] < lim && top[kk] > 0) {
+      // 槽底方块格的顶面正好在水线高度时，海面片元会与方块顶面共面闪烁 → 连槽底下的那块实心格一起遮住
+      rows[((top[kk] - 1) * Lz + iz) * Lx + ix] = 255;
+      recess.push({ ix, iz, iy: top[kk] - 1, gx: ix + st.minX + 0.5, gz: iz + st.minZ + 0.5, floor: top[kk] });
+    }
+    for (let iy = top[kk]; iy < lim; iy++) {
+      const k3 = (iy * Lz + iz) * Lx + ix;
+      if (!solid[k3]) {
+        rows[k3] = 255;
+        recess.push({ ix, iz, iy, gx: ix + st.minX + 0.5, gz: iz + st.minZ + 0.5, floor: top[kk] });
+      }
+    }
+  }
+  // 封闭空气格始终计入（即使高于邻列的顶面；进水后由 _occSync 整舱解除遮挡）
+  for (const comp of comps) for (const cell of comp.cells) {
+    const ix = cell[0] - st.minX, iy = cell[1] - st.minY, iz = cell[2] - st.minZ;
+    if (ix < 0 || ix >= Lx || iy < 0 || iy >= Ly || iz < 0 || iz >= Lz) continue;
+    if (!solid[(iy * Lz + iz) * Lx + ix]) rows[(iy * Lz + iz) * Lx + ix] = 255;
+  }
+  let any = false;
+  for (let i = 0; i < rows.length; i++) if (rows[i]) { any = true; break; }
+  return {
+    Lx, Ly, Lz, minX: st.minX, minY: st.minY, minZ: st.minZ,
+    ox: st.com.x - st.minX, oy: st.com.y - st.minY, oz: st.com.z - st.minZ,
+    rows, dirty: true, sig: '', any, slotX: -1, slotY: -1, slotW: 0, recess,
+    rx: Math.max(st.com.x - st.minX, st.maxX - st.com.x) + 1.5,
+    rz: Math.max(st.com.z - st.minZ, st.maxZ - st.com.z) + 1.5,
+  };
 }
 
 export function blockLabel(b) {

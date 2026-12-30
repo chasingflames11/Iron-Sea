@@ -1,6 +1,12 @@
 // 回归测试：战舰水线必须与海面对齐（高重心/吃水浅的空心船不能被整艘“按进水里”）
 import puppeteer from 'puppeteer-core';
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+import fs from 'fs';
+const CHROME = process.env.CHROME_PATH || [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  process.env.LOCALAPPDATA ? process.env.LOCALAPPDATA + '/Google/Chrome/Application/chrome.exe' : '',
+  'C:/Users/王钿/AppData/Local/Google/Chrome/Application/chrome.exe',
+].find(p => p && fs.existsSync(p));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -15,7 +21,7 @@ const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 760 });
 const errs = [];
 page.on('pageerror', e => { errs.push(e.message); console.log('[pageerror]', e.message); });
-await page.goto('http://127.0.0.1:8765/index.html', { waitUntil: 'load' });
+await page.goto((process.env.BASE || 'http://127.0.0.1:8765') + '/index.html', { waitUntil: 'load' });
 await sleep(900);
 
 // 建造一艘「高重心、吃水浅」的巨型空心船（与用户反馈的船型一致）：32×10 足印、12m 高、顶部大甲板+重武器

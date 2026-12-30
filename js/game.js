@@ -1,17 +1,18 @@
 // 战斗场景：生成舰船、驾驶、武器操控（第一人称）、HUD（仪表盘/雷达图/舰体情况图）
 import * as THREE from '../lib/three.module.js';
-import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.2';
-import { createOcean, createSky, Effects, waveHeight, clamp, angDiff } from './naval.js?v=0.1.2';
-import { Warship } from './ship.js?v=0.1.2';
-import { Weapons } from './weapons.js?v=0.1.2';
-import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.2';
-import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.2';
-import { updateAutoFire } from './autofire.js?v=0.1.2';
-import { drawTopView } from './builder.js?v=0.1.2';
-import { IslandField } from './islands.js?v=0.1.2';
-import { AirSystem } from './air.js?v=0.1.2';
-import { NetHost, NetGuest } from './net.js?v=0.1.2';
-import { teamName, teamColor } from './teams.js?v=0.1.2';
+import { TT, ammoName, rangeOf, damageOf, blastOf } from './data.js?v=0.1.3';
+import { createOcean, createSky, Effects, waveHeight, clamp, angDiff, SEA_FX } from './naval.js?v=0.1.3';
+import { FloodFX } from './floodfx.js?v=0.1.3';
+import { Warship } from './ship.js?v=0.1.3';
+import { Weapons } from './weapons.js?v=0.1.3';
+import { updateWeaponSystems, launchMissile, aimRotaryWorld, muzzleSpeedOf } from './weaponsys.js?v=0.1.3';
+import { initAI, updateAI, AI_SKILL } from './ai.js?v=0.1.3';
+import { updateAutoFire } from './autofire.js?v=0.1.3';
+import { drawTopView } from './builder.js?v=0.1.3';
+import { IslandField } from './islands.js?v=0.1.3';
+import { AirSystem } from './air.js?v=0.1.3';
+import { NetHost, NetGuest } from './net.js?v=0.1.3';
+import { teamName, teamColor } from './teams.js?v=0.1.3';
 
 const $ = id => document.getElementById(id);
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -83,6 +84,7 @@ export class Battle {
       });
       this.effects = config.effects || makeNoop();
       this.sfx = config.sfx || makeNoop();
+      this.floodFX = null; // 服务器权威无渲染模式不创建进水视觉特效（依赖 canvas 贴图）
     } else {
       this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
       this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -96,6 +98,7 @@ export class Battle {
       this.sky = createSky(this.scene);
       this.ocean = createOcean(this.scene);
       this.effects = new Effects(this.scene);
+      this.floodFX = new FloodFX(this.scene);
       this.sfx = app.sfx;
     }
     // 带山脉的岛屿地形：遮挡视线、雷达、炮弹与导弹
@@ -139,7 +142,7 @@ export class Battle {
     else if (this.netMode === 'guest' && config.net?.session) this.netGuest = new NetGuest(this, config.net.session, this.selfIndex);
     if (this.netMode) {
       const hv = $('hud-version');
-      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.2 · 联机主机' : (config.net?.serverAuth ? 'v0.1.2 · 服务器权威' : 'v0.1.2 · 联机客机');
+      if (hv) hv.textContent = this.netMode === 'host' ? 'v0.1.3 · 联机主机' : (config.net?.serverAuth ? 'v0.1.3 · 服务器权威' : 'v0.1.3 · 联机客机');
     }
   }
 
@@ -491,6 +494,8 @@ export class Battle {
     this.weapons.clearAll();
     if (this.air) this.air.dispose();
     if (this.islands) this.islands.dispose();
+    if (this.floodFX) { this.floodFX.dispose(); this.floodFX = null; }
+    if (this.sfx && this.sfx.setFlood) this.sfx.setFlood(0);
     if (this.dom && this.dom.startLabels && this.dom.startLabels.parentNode) this.dom.startLabels.parentNode.removeChild(this.dom.startLabels);
     for (const s of this.ships) s.dispose();
     this.renderer.dispose();
@@ -1367,8 +1372,13 @@ export class Battle {
   }
   // ================= 每帧视觉 =================
   updateVisual(dt) {
+    SEA_FX.uSeaT.value = this.time; // 水面特效（水花淡出 / 泡沫贴浪）与海面共用同一时间基准
     for (const s of this.ships) s.update(dt, this.time);
     this.effects.update(dt);
+    if (this.floodFX) {
+      this.floodFX.update(dt, this.time, this.ships, this.camera, this.player);
+      if (this.sfx && this.sfx.setFlood) this.sfx.setFlood(this.floodFX.audioLevel);
+    }
     if (this._repairCd > 0) this._repairCd -= dt;
     for (const s of this.ships) if (s._repairCd > 0) s._repairCd -= dt;
     if (this.spectate && this.spectate.status !== 'ok') this.spectate = this.pickSpectateTarget();

@@ -12,16 +12,96 @@ export function waveHeight(x, z, t) {
   return y;
 }
 
+// ---------- 水面特效的水线柔和过渡 / 浪面贴合 ----------
+// 精灵与泡沫片共用同一时间基准（= 战斗时间）和同一套 GPU 波浪公式（与海面顶点着色器、waveHeight 完全一致）。
+export const SEA_FX = { uSeaT: { value: 0 } };
+const _f = (v) => Number(v).toFixed(5);
+const SEA_WAVE_GLSL = `float seaWave(vec2 p, float t){
+  return ${_f(WAVE.A1)}*sin(${_f(WAVE.k1)}*dot(p, vec2(${_f(WAVE.d1x)},${_f(WAVE.d1z)})) + ${_f(WAVE.w1)}*t)
+       + ${_f(WAVE.A2)}*sin(${_f(WAVE.k2)}*dot(p, vec2(${_f(WAVE.d2x)},${_f(WAVE.d2z)})) + ${_f(WAVE.w2)}*t)
+       + ${_f(WAVE.A3)}*sin(${_f(WAVE.k3)}*dot(p, vec2(${_f(WAVE.d3x)},${_f(WAVE.d3z)})) + ${_f(WAVE.w3)}*t);
+}`;
+
+// 水面精灵（水花 / 水雾 / 烟尘 / 火光）：贴近海面的部分按「到浪面的高度」柔和淡出，没入水下的部分完全透明。
+// 不透明海面仍会挡住水面以下的片元，但被挡的位置早已淡到透明，所以不会出现广告牌被海面齐刷刷切一条直线的“切片”感。
+export function addSeaFade(mat) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSeaT = SEA_FX.uSeaT;
+    shader.vertexShader = 'varying vec3 vSeaWPos;\n' + shader.vertexShader.replace(
+      'mvPosition.xy += rotatedPosition;',
+      `mvPosition.xy += rotatedPosition;
+       vec3 seaR = vec3( viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] );
+       vec3 seaU = vec3( viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] );
+       vSeaWPos = ( modelMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz + rotatedPosition.x * seaR + rotatedPosition.y * seaU;`
+    );
+    shader.fragmentShader = `uniform float uSeaT;\nvarying vec3 vSeaWPos;\n${SEA_WAVE_GLSL}\n` + shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `float seaY = seaWave( vSeaWPos.xz, uSeaT );
+       diffuseColor.a *= smoothstep( seaY + 0.04, seaY + 0.9, vSeaWPos.y );
+       #include <opaque_fragment>`
+    );
+  };
+  mat.customProgramCacheKey = () => 'seafade';
+}
+
+// 水面泡沫片：顶点按波浪公式贴到浪面上并略微抬高（lift），随浪起伏，不再是大平片切进浪里被海面切出直边
+export function addWaveFollow(mat, lift = 0.1) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSeaT = SEA_FX.uSeaT;
+    shader.vertexShader = `uniform float uSeaT;\n${SEA_WAVE_GLSL}\n` + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+       vec4 seaW = modelMatrix * vec4( transformed, 1.0 );
+       transformed.y += seaWave( seaW.xz, uSeaT ) + ${_f(lift)} - seaW.y;`
+    );
+  };
+  mat.customProgramCacheKey = () => 'wavefollow';
+}
+
 // 着色器直接输出所给颜色（不做线性→sRGB 转换），用 sRGB 分量直写，得到明亮的白天海面/天空
 const sc = (hex) => new THREE.Color().setRGB(((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255);
 
 export function createOcean(scene) {
-  const SIZE = 6000, SEG = 180;
-  const geo = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
-  geo.rotateX(-Math.PI / 2);
+  // 海面网格：相机附近 2.5m 细网格（±100m）保证渲染出来的水面高度与物理用的 waveHeight() 一致
+  // （旧版整片 33m 网格会把 10~37m 波长的浪严重欠采样，船体处水面与船自身浮沉相差近 1 米），
+  // 向外按几何级数放大到 ±3000m 接远处海平线。
+  const FINE = 2.5, FINE_R = 100, OUT_N = 30, HALF = 3000;
+  const axis = (() => {
+    const inner = [];
+    for (let x = -FINE_R; x <= FINE_R + 1e-9; x += FINE) inner.push(x);
+    const target = HALF - FINE_R;
+    let lo = 1.000001, hi = 2;
+    for (let it = 0; it < 80; it++) {
+      const r = (lo + hi) / 2;
+      const sum = FINE * r * (Math.pow(r, OUT_N) - 1) / (r - 1);
+      if (sum > target) hi = r; else lo = r;
+    }
+    const r = (lo + hi) / 2;
+    const pos = [];
+    let d = 0, st = FINE;
+    for (let i = 0; i < OUT_N; i++) { st *= r; d += st; pos.push(d); }
+    const k = target / d;
+    const outPos = pos.map(v => FINE_R + v * k), outNeg = pos.map(v => -(FINE_R + v * k)).reverse();
+    return [...outNeg, ...inner, ...outPos];
+  })();
+  const N = axis.length;
+  const posArr = new Float32Array(N * N * 3);
+  for (let iz = 0; iz < N; iz++) for (let ix = 0; ix < N; ix++) {
+    const o = (iz * N + ix) * 3;
+    posArr[o] = axis[ix]; posArr[o + 1] = 0; posArr[o + 2] = axis[iz];
+  }
+  const idx = new Uint32Array((N - 1) * (N - 1) * 6);
+  let qi = 0;
+  for (let iz = 0; iz < N - 1; iz++) for (let ix = 0; ix < N - 1; ix++) {
+    const a = iz * N + ix, b = a + 1, c = a + N, d2 = c + 1;
+    idx[qi++] = a; idx[qi++] = c; idx[qi++] = b; idx[qi++] = b; idx[qi++] = c; idx[qi++] = d2;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
   // 船体舱室遮挡：把各舰「未进水的空气舱格」写入一张占用图集，海面着色器在舱内丢弃片元，
   // 这样低于水面但没进水的舱室不会透出海面（进水的舱格才显示水）
-  const OCC_N = 8, ATLAS_W = 2048, ATLAS_H = 1024;
+  const OCC_N = 8, ATLAS_W = 4096, ATLAS_H = 1024;
   const atlasData = new Uint8Array(ATLAS_W * ATLAS_H * 4);
   const atlasTex = new THREE.DataTexture(atlasData, ATLAS_W, ATLAS_H, THREE.RGBAFormat, THREE.UnsignedByteType);
   atlasTex.magFilter = THREE.NearestFilter; atlasTex.minFilter = THREE.NearestFilter;
@@ -29,6 +109,7 @@ export function createOcean(scene) {
   const occInv = Array.from({ length: OCC_N }, () => new THREE.Matrix4());
   const occOff = Array.from({ length: OCC_N }, () => new THREE.Vector4());
   const occDim = Array.from({ length: OCC_N }, () => new THREE.Vector4());
+  const occBound = Array.from({ length: OCC_N }, () => new THREE.Vector4()); // 世界坐标水平包围（圆心 xz + 半径）
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -46,6 +127,7 @@ export function createOcean(scene) {
       uOccShipInv: { value: occInv },
       uOccShipOff: { value: occOff },
       uOccShipDim: { value: occDim },
+      uOccShipBound: { value: occBound },
       uAtlasSize: { value: new THREE.Vector2(ATLAS_W, ATLAS_H) },
       ...WAVE,
     },
@@ -73,6 +155,7 @@ export function createOcean(scene) {
       uniform mat4 uOccShipInv[8];
       uniform vec4 uOccShipOff[8];
       uniform vec4 uOccShipDim[8];
+      uniform vec4 uOccShipBound[8];
       uniform vec2 uAtlasSize;
       varying vec3 vWorld; varying vec3 vNormal; varying float vHeight;
       // 程序化细波法线扰动
@@ -88,9 +171,14 @@ export function createOcean(scene) {
       }
       void main(){
         // 船舱遮挡：海面片元落在尚未进水的空气舱格内 → 丢弃，避免干舱里透出海面
+        // 船舱遮挡：海面片元落在尚未进水的空气舱/甲板凹槽内 → 丢弃，避免干舱里透出海面。
+        // 注意：这里只做「干舱遮挡」这一件事——实心格、破损格、已进水的舱格一律不遮挡，海面保持连续，
+        // 所以船体倾斜/下沉时不会沿格子被挖出一格一格的破洞（旧版逐格挖洞会把水下残骸透视出来）。
         if (uOccReady > 0.5) {
           for (int i = 0; i < 8; i++) {
             if (float(i) >= uOccShipCount) break;
+            vec2 dd = vWorld.xz - uOccShipBound[i].xy;
+            if (dot(dd, dd) > uOccShipBound[i].z * uOccShipBound[i].z) continue; // 远离船体：跳过矩阵变换与查表
             vec3 lp = (uOccShipInv[i] * vec4(vWorld, 1.0)).xyz;
             vec3 cc = floor(lp + uOccShipOff[i].xyz);
             vec4 dm = uOccShipDim[i];
@@ -131,10 +219,9 @@ export function createOcean(scene) {
     update(camPos, t, ships) {
       mat.uniforms.uTime.value = t;
       mat.uniforms.uCam.value.copy(camPos);
-      // 海面跟随相机（按网格对齐，避免水平漂移）
-      const step = SIZE / SEG;
-      mesh.position.x = Math.round(camPos.x / (step * 4)) * step * 4;
-      mesh.position.z = Math.round(camPos.z / (step * 4)) * step * 4;
+      // 海面跟随相机（对齐到细网格间距，保证细网格节点始终落在世界网格的整数倍上）
+      mesh.position.x = Math.round(camPos.x / FINE) * FINE;
+      mesh.position.z = Math.round(camPos.z / FINE) * FINE;
 
       // 船舱遮挡图集：把每艘船「未进水的空气舱格」排入图集并上传世界矩阵倒数
       let count = 0, cx = 0, cy = 0, rowH = 0, copied = false;
@@ -150,9 +237,10 @@ export function createOcean(scene) {
           if (occ.dirty || occ.slotX !== cx || occ.slotY !== cy || occ.slotW !== w) {
             for (let iy = 0; iy < h; iy++) {
               for (let k = 0; k < w; k++) {
-                const v = occ.rows[iy * w + k];
+                const idx = iy * w + k;
+                const v = occ.rows[idx] ? 255 : 0; // 着色器阈值 >0.5：掩码统一归一化到 0/255
                 const di = ((cy + iy) * ATLAS_W + (cx + k)) * 4;
-                atlasData[di] = v; atlasData[di + 1] = v; atlasData[di + 2] = v; atlasData[di + 3] = 255;
+                atlasData[di] = v; atlasData[di + 1] = 0; atlasData[di + 2] = 0; atlasData[di + 3] = 255;
               }
             }
             occ.slotX = cx; occ.slotY = cy; occ.slotW = w; occ.dirty = false; copied = true;
@@ -161,6 +249,7 @@ export function createOcean(scene) {
           occInv[count].copy(s.body.matrixWorld).invert();
           occOff[count].set(occ.ox, occ.oy, occ.oz, cy);
           occDim[count].set(occ.Lx, occ.Ly, occ.Lz, cx);
+          occBound[count].set(s.x, s.z, Math.hypot(occ.rx || occ.Lx, occ.rz || occ.Lz) + 1.0, 0);
           count++;
           cx += w + 1; rowH = Math.max(rowH, h);
         }
@@ -199,7 +288,9 @@ export class Effects {
     this.smokeTex = makeSmokeTexture();
     this.ringTex = makeRingTexture();
     for (let i = 0; i < 900; i++) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.smokeTex, transparent: true, depthWrite: false, blending: THREE.NormalBlending, opacity: 0 }));
+      const mat = new THREE.SpriteMaterial({ map: this.smokeTex, transparent: true, depthWrite: false, blending: THREE.NormalBlending, opacity: 0 });
+      addSeaFade(mat); // 水面附近的水花/水雾/烟尘：临近海面柔和淡出，不被海面切成直线
+      const sp = new THREE.Sprite(mat);
       sp.visible = false; scene.add(sp); this.pool.push(sp);
     }
     this.lights = [];
@@ -406,9 +497,57 @@ export class Sfx {
       const len = this.ctx.sampleRate * 1.5;
       const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
       const d = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      let pink = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        pink = pink * 0.92 + w * 0.08; // 略带“浑浊”的低频水声
+        d[i] = w * 0.72 + pink * 2.2;
+      }
       this.noiseBuf = buf;
+      // 进水持续底噪：低频浑响 + 中频水花嘶声；音量由 setFlood() 按进水强度实时控制
+      const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+      const fLow = this.ctx.createBiquadFilter(); fLow.type = 'lowpass'; fLow.frequency.value = 170; fLow.Q.value = 0.6;
+      const gLow = this.ctx.createGain(); gLow.gain.value = 0;
+      const fHi = this.ctx.createBiquadFilter(); fHi.type = 'bandpass'; fHi.frequency.value = 700; fHi.Q.value = 0.55;
+      const gHi = this.ctx.createGain(); gHi.gain.value = 0;
+      src.connect(fLow); fLow.connect(gLow); gLow.connect(this.master);
+      src.connect(fHi); fHi.connect(gHi); gHi.connect(this.master);
+      src.start();
+      this.flood = { gLow, gHi, fLow, fHi, level: 0 };
     } catch (e) { this.enabled = false; }
+  }
+  // 进水音量：0（静）~ 1（剧烈灌水/沉没）；带时间常数平滑，避免爆音
+  setFlood(level) {
+    if (!this.flood || !this.ctx || !this.enabled) return;
+    level = Math.max(0, Math.min(1, level || 0));
+    if (Math.abs(level - this.flood.level) < 0.003) return;
+    this.flood.level = level;
+    try {
+      const t = this.ctx.currentTime;
+      this.flood.gLow.gain.setTargetAtTime(level * level * 0.75, t, 0.22);
+      this.flood.gHi.gain.setTargetAtTime(level * level * 0.4, t, 0.16);
+      this.flood.fHi.frequency.setTargetAtTime(620 + level * 1500, t, 0.25);
+      this.flood.fLow.frequency.setTargetAtTime(130 + level * 130, t, 0.3);
+    } catch (e) { }
+  }
+  // 水线下破口被击穿的瞬间：水柱冲出 + 沉闷水声
+  floodBurst(pos, size = 1) {
+    const a = this.att(pos); const g = Math.min(1, 0.55 * size * a);
+    this.noise(0.45 + 0.18 * size, 1900, g, 'bandpass', 0.7, 0, 420);
+    this.noise(0.9, 340, g * 0.7, 'lowpass', 0.7, 0, 85);
+    this.tone(115, 0.28, g * 0.28, 'sine', 0, 48);
+  }
+  // 沉没瞬间：低沉轰鸣 + 大片海水翻搅
+  sinkBurst(pos) {
+    const a = this.att(pos); const g = Math.min(1, 0.85 * a);
+    this.noise(2.4, 460, g * 0.8, 'lowpass', 0.7, 0, 70);
+    this.noise(1.7, 1500, g * 0.4, 'bandpass', 0.55, 0.05, 260);
+    this.tone(58, 2.0, g * 0.55, 'sine', 0, 24);
+  }
+  // 气泡逸出：短促“咕嘟”声
+  bubble(pos, size = 1) {
+    const a = this.att(pos); const f = 170 + Math.random() * 160;
+    this.tone(f, 0.13, 0.11 * Math.min(1.4, size) * a, 'sine', 0, f * 2.7);
   }
   resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); }
   setVol(v) { this.vol = v; if (this.master) this.master.gain.value = v; }

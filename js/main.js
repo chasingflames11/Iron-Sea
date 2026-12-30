@@ -1,13 +1,13 @@
 // 应用入口：屏幕切换、菜单、对战配置、存档、结果结算
-import { Sfx } from './naval.js?v=0.1.2';
-import { Builder } from './builder.js?v=0.1.2';
-import { Battle } from './game.js?v=0.1.2';
-import { fullStats, ShipData } from './shipdata.js?v=0.1.2';
-import { makeTemplate, makeShip, autoDesignShip, DESIGN_ARCHETYPES, PLAYER_TEMPLATES, AI_NAMES, TIERS } from './designs.js?v=0.1.2';
-import * as store from './store.js?v=0.1.2';
-import { createOfferPeer, acceptOfferPeer, RelayChannel, WsSession, DEFAULT_ICE_SERVERS } from './net.js?v=0.1.2';
-import { Signal } from './signal.js?v=0.1.2';
-import { MIN_TEAMS, MAX_TEAMS, MAX_PLAYERS, teamInfo, teamName, teamColor } from './teams.js?v=0.1.2';
+import { Sfx } from './naval.js?v=0.1.3';
+import { Builder } from './builder.js?v=0.1.3';
+import { Battle } from './game.js?v=0.1.3';
+import { fullStats, ShipData } from './shipdata.js?v=0.1.3';
+import { makeTemplate, makeShip, autoDesignShip, DESIGN_ARCHETYPES, PLAYER_TEMPLATES, AI_NAMES, TIERS } from './designs.js?v=0.1.3';
+import * as store from './store.js?v=0.1.3';
+import { createOfferPeer, acceptOfferPeer, RelayChannel, WsSession, DEFAULT_ICE_SERVERS } from './net.js?v=0.1.3';
+import { Signal } from './signal.js?v=0.1.3';
+import { MIN_TEAMS, MAX_TEAMS, MAX_PLAYERS, teamInfo, teamName, teamColor } from './teams.js?v=0.1.3';
 
 const $ = id => document.getElementById(id);
 const lanServerExample = () => '192.168.x.x:8765';
@@ -30,7 +30,7 @@ const app = {
 
   init() {
     // 构建版本标识：任何界面底部都能看到，便于确认浏览器加载的是最新脚本
-    this.version = 'v0.1.2';
+    this.version = 'v0.1.3';
     if (!document.getElementById('build-tag')) {
       const tag = document.createElement('div');
       tag.id = 'build-tag'; tag.textContent = `Iron Sea · 钢铁怒海 ${this.version} · 真实海战`;

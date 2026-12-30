@@ -3,9 +3,9 @@
 // 操控时第三人称追尾视角驾驶（W/S 油门：按住 W 加速起飞，松开滑停，无需额外按键），
 // 支持自动任务（投弹 / 机枪扫射）、返航着舰（阻拦索钩停后回收为储备）、被击落后补充倒计时。
 import * as THREE from '../lib/three.module.js';
-import { buildPlaneMesh } from './models.js?v=0.1.2';
-import { defaultParams, defaultAmmo } from './data.js?v=0.1.2';
-import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.2';
+import { buildPlaneMesh } from './models.js?v=0.1.3';
+import { defaultParams, defaultAmmo } from './data.js?v=0.1.3';
+import { waveHeight, clamp, angDiff } from './naval.js?v=0.1.3';
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const TAKEOFF_SPEED = 18;         // 离地速度 m/s（满油门约 17m 滑跑）
